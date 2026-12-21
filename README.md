@@ -1,0 +1,73 @@
+<p align="center">
+  <img src="https://transppob.asia/brand/transppob-wordmark.svg" alt="TransPPOB" height="40">
+</p>
+
+<p align="center">
+  <a href="https://transppob.asia">Website</a> ·
+  <a href="https://docs.transppob.asia">Dokumentasi API</a> ·
+  <a href="https://github.com/asiifdev/transppob-mcp">GitHub</a> ·
+  <a href="https://www.npmjs.com/package/@transppob/mcp">npm</a>
+</p>
+
+# @transppob/mcp
+
+Server **Model Context Protocol (MCP)** resmi untuk TransPPOB API. Memungkinkan agen AI (Claude Desktop, Cursor, OpenAI Agents, dsb.) menelusuri katalog 13.000+ produk digital, mengecek saldo merchant, memvalidasi ID pelanggan/game/e-wallet (`/v1/checks`), dan — jika diizinkan secara eksplisit dengan batas anggaran — mengeksekusi transaksi.
+
+## Instalasi & Menjalankan (stdio)
+
+Cara tercepat via `npx` (butuh Node.js >= 20):
+
+```bash
+TRANSPPOB_API_KEY="sk_test_..." npx -y @transppob/mcp
+```
+
+Atau dari sumber lokal:
+
+```bash
+npm install
+npm run build
+TRANSPPOB_API_KEY="sk_test_..." node dist/cli.js
+```
+
+Secara bawaan server berjalan dalam **mode baca-saja** (`TRANSPPOB_MCP_ALLOW_PURCHASE=false`).
+
+### Contoh Konfigurasi Claude Desktop / Cursor
+
+```json
+{
+  "mcpServers": {
+    "transppob": {
+      "command": "npx",
+      "args": ["-y", "@transppob/mcp"],
+      "env": {
+        "TRANSPPOB_API_KEY": "sk_test_...",
+        "TRANSPPOB_MCP_ALLOW_PURCHASE": "false",
+        "TRANSPPOB_MCP_MAX_ORDER_IDR": "0"
+      }
+    }
+  }
+}
+```
+
+## Variabel Lingkungan
+
+| Variabel | Wajib | Default | Keterangan |
+|---|---|---|---|
+| `TRANSPPOB_API_KEY` | Ya | — | Kunci API sandbox (`sk_test_...`) atau produksi (`sk_live_...`). |
+| `TRANSPPOB_BASE_URL` | Tidak | Default SDK (`https://api.transppob.asia/v1`) | Override base URL API bila diperlukan (mis. staging/sandbox khusus). |
+| `TRANSPPOB_TIMEOUT_MS` | Tidak | `30000` | Timeout HTTP SDK dalam milidetik. |
+| `TRANSPPOB_MCP_ALLOW_PURCHASE` | Tidak | `false` | Set `"true"` untuk mengizinkan `create_order` & `confirm_postpaid_order`. |
+| `TRANSPPOB_MCP_MAX_ORDER_IDR` | Ya jika beli aktif | `0` | Batas maksimal nominal transaksi (IDR). Jika `<= 0`, pembelian ditolak (fail-closed). |
+| `TRANSPPOB_MCP_TRANSPORT` | Tidak | `stdio` | `"stdio"` atau `"http"` (Streamable HTTP di `/mcp`). |
+| `TRANSPPOB_MCP_HOST` | Tidak | `127.0.0.1` | Host bind untuk mode HTTP. |
+| `TRANSPPOB_MCP_PORT` | Tidak | `8787` | Port bind untuk mode HTTP. |
+
+## Daftar Tool MCP
+
+1. `search_offers` — Cari katalog offers berdasarkan kata kunci, kategori, brand, rentang harga, dan kursor.
+2. `get_offer` — Detail lengkap dan ketersediaan satu produk berdasarkan `code`.
+3. `check_balance` — Cek saldo dompet akun merchant pada environment API key aktif.
+4. `check_identity` — Validasi nomor pelanggan / ID game / rekening e-wallet / meter PLN (`/v1/checks`).
+5. `create_order` — Buat transaksi prabayar atau inquiry pascabayar (terjaga guard pembelian & batas IDR).
+6. `confirm_postpaid_order` — Konfirmasi pembayaran tagihan pascabayar `need_action` setelah verifikasi nominal <= batas IDR.
+7. `get_order_status` — Pantau status order, nomor seri/SN, atau rincian error.

@@ -1,0 +1,38 @@
+{
+  "name": "@transppob/mcp",
+  "version": "0.1.0",
+  "description": "Server MCP (Model Context Protocol) resmi untuk TransPPOB API: penelusuran katalog offers, cek identitas, saldo, dan pemesanan aman berbatas anggaran.",
+  "license": "MIT",
+  "homepage": "https://github.com/asiifdev/transppob-mcp#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/asiifdev/transppob-mcp.git" },
+  "bugs": { "url": "https://github.com/asiifdev/transppob-mcp/issues" },
+  "author": "PT Asiifdev Digital Agency",
+  "type": "module",
+  "bin": {
+    "transppob-mcp": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "README.md", "LICENSE"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@transppob/sdk": "^0.1.6",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

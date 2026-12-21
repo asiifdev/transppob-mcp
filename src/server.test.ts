@@ -1,0 +1,340 @@
+import { describe, expect, it, vi } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { TransPPOBClient } from "@transppob/sdk";
+import { loadConfigFromEnv, McpConfigError } from "./config.js";
+import { createTransPPOBMcpServer } from "./server.js";
+
+function makeJsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+async function connectPair(
+  fetchImpl: typeof fetch,
+  overrides: { allowPurchase?: boolean; maxOrderIdr?: number } = {},
+) {
+  const sdkClient = new TransPPOBClient("tpb_test_secret_12345", {
+    baseUrl: "https://sandbox-api.transppob.asia/v1",
+    fetchImpl,
+  });
+  const server = createTransPPOBMcpServer({
+    config: {
+      apiKey: "tpb_test_secret_12345",
+      baseUrl: "https://sandbox-api.transppob.asia/v1",
+      allowPurchase: overrides.allowPurchase ?? false,
+      maxOrderIdr: overrides.maxOrderIdr ?? 0,
+    },
+    client: sdkClient,
+  });
+  const client = new Client({ name: "mcp-test-client", version: "0.1.0" }, { capabilities: {} });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return { client, server, clientTransport, serverTransport };
+}
+
+function parseToolJson(result: Awaited<ReturnType<Client["callTool"]>>): Record<string, unknown> {
+  const first = result.content[0];
+  if (!first || first.type !== "text") {
+    throw new Error("Expected text tool result");
+  }
+  return JSON.parse(first.text) as Record<string, unknown>;
+}
+
+describe("loadConfigFromEnv", () => {
+  it("memuat konfigurasi default mode baca-saja saat apiKey tersedia", () => {
+    const cfg = loadConfigFromEnv({ TRANSPPOB_API_KEY: "tpb_sb_abc" });
+    expect(cfg.apiKey).toBe("tpb_sb_abc");
+    expect(cfg.allowPurchase).toBe(false);
+    expect(cfg.maxOrderIdr).toBe(0);
+    expect(cfg.transport).toBe("stdio");
+    expect(cfg.httpPort).toBe(8787);
+  });
+
+  it("menolak konfigurasi tanpa API key atau angka anggaran tidak valid (fail-closed)", () => {
+    expect(() => loadConfigFromEnv({})).toThrow(McpConfigError);
+    expect(() =>
+      loadConfigFromEnv({ TRANSPPOB_API_KEY: "k", TRANSPPOB_MCP_MAX_ORDER_IDR: "-500" }),
+    ).toThrow(McpConfigError);
+    expect(() =>
+      loadConfigFromEnv({ TRANSPPOB_API_KEY: "k", TRANSPPOB_MCP_ALLOW_PURCHASE: "maybe" }),
+    ).toThrow(McpConfigError);
+    expect(() =>
+      loadConfigFromEnv({ TRANSPPOB_API_KEY: "k", TRANSPPOB_MCP_PORT: "99999" }),
+    ).toThrow(McpConfigError);
+  });
+});
+
+describe("@transppob/mcp tools", () => {
+  it("mendaftarkan seluruh 7 tool standar dan melayani operasi baca-saja", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      const u = String(url);
+      if (u.includes("/v1/offers?")) {
+        return makeJsonResponse(200, {
+          data: [{ code: "ML-86", name: "Mobile Legends 86 Diamonds", price: { amount: 20000, currency: "IDR" } }],
+        });
+      }
+      if (u.endsWith("/v1/offers/ML-86")) {
+        return makeJsonResponse(200, {
+          data: {
+            code: "ML-86",
+            name: "Mobile Legends 86 Diamonds",
+            category: "game",
+            payment_type: "prepaid",
+            offer_type: "game",
+            brand: { slug: "mobile-legends", name: "Mobile Legends" },
+            price: { amount: 20000, currency: "IDR" },
+            available: true,
+          },
+        });
+      }
+      if (u.endsWith("/v1/balance")) {
+        return makeJsonResponse(200, { available: { amount: 500000, currency: "IDR" } });
+      }
+      if (u.endsWith("/v1/checks")) {
+        return makeJsonResponse(200, {
+          id: "chk_01",
+          status: "success",
+          product_code: "CEK-ML",
+          result: { kind: "game", display_name: "PlayerOne" },
+        });
+      }
+      if (u.endsWith("/v1/orders/ord_1")) {
+        return makeJsonResponse(200, {
+          data: {
+            id: "ord_1",
+            status: "success",
+            product_code: "ML-86",
+            reference: "ref-1",
+          },
+        });
+      }
+      return makeJsonResponse(404, { error: { message: "unexpected url: " + u } });
+    });
+
+    const { client, clientTransport, serverTransport } = await connectPair(fetchMock);
+    const list = await client.listTools();
+    expect(list.tools.map((t) => t.name).sort()).toEqual([
+      "check_balance",
+      "check_identity",
+      "confirm_postpaid_order",
+      "create_order",
+      "get_offer",
+      "get_order_status",
+      "search_offers",
+    ]);
+
+    const offersRes = await client.callTool({ name: "search_offers", arguments: { q: "Mobile", limit: 5 } });
+    expect(offersRes.isError).toBeFalsy();
+    expect((parseToolJson(offersRes).data as unknown[]).length).toBe(1);
+
+    const balRes = await client.callTool({ name: "check_balance", arguments: {} });
+    expect(balRes.isError).toBeFalsy();
+    expect((parseToolJson(balRes).available as { amount: number }).amount).toBe(500000);
+
+    const chkRes = await client.callTool({
+      name: "check_identity",
+      arguments: { product_code: "CEK-ML", customer_no: "12345678", extra_inputs: { zone_id: "1234" } },
+    });
+    expect(chkRes.isError).toBeFalsy();
+    expect(parseToolJson(chkRes).status).toBe("success");
+
+    const ordRes = await client.callTool({ name: "get_order_status", arguments: { order_id: "ord_1" } });
+    expect(ordRes.isError).toBeFalsy();
+    expect((parseToolJson(ordRes).data as { id: string }).id).toBe("ord_1");
+
+    await Promise.all([clientTransport.close(), serverTransport.close()]);
+  });
+
+  it("menolak create_order dan confirm_postpaid_order saat allowPurchase=false tanpa panggilan HTTP", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const { client, clientTransport, serverTransport } = await connectPair(fetchMock, {
+      allowPurchase: false,
+      maxOrderIdr: 50000,
+    });
+
+    const createRes = await client.callTool({
+      name: "create_order",
+      arguments: { reference: "mcp-1", product_code: "ML-86", customer_no: "123456" },
+    });
+    expect(createRes.isError).toBe(true);
+    expect(parseToolJson(createRes).code).toBe("purchase_disabled");
+
+    const confirmRes = await client.callTool({
+      name: "confirm_postpaid_order",
+      arguments: { order_id: "ord_99" },
+    });
+    expect(confirmRes.isError).toBe(true);
+    expect(parseToolJson(confirmRes).code).toBe("purchase_disabled");
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await Promise.all([clientTransport.close(), serverTransport.close()]);
+  });
+
+  it("menolak pembelian saat maxOrderIdr=0 atau harga produk melebihi anggaran", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).endsWith("/v1/offers/ML-BIG")) {
+        return makeJsonResponse(200, {
+          data: {
+            code: "ML-BIG",
+            name: "Big Bundle",
+            category: "game",
+            payment_type: "prepaid",
+            offer_type: "game",
+            brand: { slug: "ml", name: "ML" },
+            price: { amount: 250000, currency: "IDR" },
+            available: true,
+          },
+        });
+      }
+      return makeJsonResponse(500, {});
+    });
+
+    // Kasus 1: allowPurchase true tetapi maxOrderIdr = 0 -> fail-closed tanpa HTTP call
+    const zeroBudget = await connectPair(fetchMock, { allowPurchase: true, maxOrderIdr: 0 });
+    const zeroRes = await zeroBudget.client.callTool({
+      name: "create_order",
+      arguments: { reference: "mcp-z", product_code: "ML-BIG", customer_no: "123" },
+    });
+    expect(zeroRes.isError).toBe(true);
+    expect(parseToolJson(zeroRes).code).toBe("budget_not_configured");
+    expect(fetchMock).not.toHaveBeenCalled();
+    await Promise.all([zeroBudget.clientTransport.close(), zeroBudget.serverTransport.close()]);
+
+    // Kasus 2: harga produk > maxOrderIdr -> ditolak setelah cek offer, TIDAK memanggil /v1/orders
+    const capped = await connectPair(fetchMock, { allowPurchase: true, maxOrderIdr: 50000 });
+    const overRes = await capped.client.callTool({
+      name: "create_order",
+      arguments: { reference: "mcp-o", product_code: "ML-BIG", customer_no: "123" },
+    });
+    expect(overRes.isError).toBe(true);
+    expect(parseToolJson(overRes).code).toBe("budget_exceeded");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/v1/offers/ML-BIG");
+    await Promise.all([capped.clientTransport.close(), capped.serverTransport.close()]);
+  });
+
+  it("berhasil create_order dalam batas anggaran dan memeriksa nominal tagihan sebelum confirm_postpaid_order", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      const u = String(url);
+      if (u.endsWith("/v1/offers/TSEL-10")) {
+        return makeJsonResponse(200, {
+          data: {
+            code: "TSEL-10",
+            name: "Telkomsel 10k",
+            category: "pulsa",
+            payment_type: "prepaid",
+            offer_type: "pulsa",
+            brand: { slug: "telkomsel", name: "Telkomsel" },
+            price: { amount: 10500, currency: "IDR" },
+            available: true,
+          },
+        });
+      }
+      if (u.endsWith("/v1/orders") && init?.method === "POST") {
+        const payload = JSON.parse(String(init.body)) as { max_price: number };
+        expect(payload.max_price).toBe(25000);
+        return makeJsonResponse(200, {
+          data: {
+            id: "ord_ok_1",
+            status: "pending",
+            product_code: "TSEL-10",
+            reference: "mcp-ok-1",
+          },
+        });
+      }
+      if (u.endsWith("/v1/orders/ord_bill_over")) {
+        return makeJsonResponse(200, {
+          data: {
+            id: "ord_bill_over",
+            status: "need_action",
+            product_code: "PLN-POST",
+            reference: "ref-pln",
+            action: {
+              type: "confirm_payment",
+              customer_name: "BUDI",
+              period: "202612",
+              amount: { amount: 150000, currency: "IDR" },
+              expires_at: "2026-12-21T16:00:00Z",
+            },
+          },
+        });
+      }
+      if (u.endsWith("/v1/orders/ord_bill_ok") && (!init?.method || init.method === "GET")) {
+        return makeJsonResponse(200, {
+          data: {
+            id: "ord_bill_ok",
+            status: "need_action",
+            product_code: "PDAM",
+            reference: "ref-pdam",
+            action: {
+              type: "confirm_payment",
+              customer_name: "SARI",
+              period: "202612",
+              amount: { amount: 20000, currency: "IDR" },
+              expires_at: "2026-12-21T16:00:00Z",
+            },
+          },
+        });
+      }
+      if (u.endsWith("/v1/orders/ord_bill_ok/confirm")) {
+        return makeJsonResponse(200, {
+          data: {
+            id: "ord_bill_ok",
+            status: "success",
+            product_code: "PDAM",
+            reference: "ref-pdam",
+          },
+        });
+      }
+      return makeJsonResponse(404, { error: { message: "not found" } });
+    });
+
+    const { client, clientTransport, serverTransport } = await connectPair(fetchMock, {
+      allowPurchase: true,
+      maxOrderIdr: 25000,
+    });
+
+    const createOk = await client.callTool({
+      name: "create_order",
+      arguments: { reference: "mcp-ok-1", product_code: "TSEL-10", customer_no: "081234567890" },
+    });
+    expect(createOk.isError).toBeFalsy();
+    expect((parseToolJson(createOk).data as { id: string }).id).toBe("ord_ok_1");
+
+    const confirmOver = await client.callTool({
+      name: "confirm_postpaid_order",
+      arguments: { order_id: "ord_bill_over" },
+    });
+    expect(confirmOver.isError).toBe(true);
+    expect(parseToolJson(confirmOver).code).toBe("budget_exceeded");
+
+    const confirmOk = await client.callTool({
+      name: "confirm_postpaid_order",
+      arguments: { order_id: "ord_bill_ok" },
+    });
+    expect(confirmOk.isError).toBeFalsy();
+    expect((parseToolJson(confirmOk).data as { status: string }).status).toBe("success");
+
+    await Promise.all([clientTransport.close(), serverTransport.close()]);
+  });
+
+  it("menyembunyikan API key jika pesan error API mengembalikannya secara tidak sengaja", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      makeJsonResponse(401, {
+        error: { code: "unauthorized", message: "Invalid key tpb_test_secret_12345 provided" },
+      }),
+    );
+
+    const { client, clientTransport, serverTransport } = await connectPair(fetchMock);
+    const res = await client.callTool({ name: "check_balance", arguments: {} });
+    expect(res.isError).toBe(true);
+    const body = parseToolJson(res);
+    expect(String(body.message)).not.toContain("tpb_test_secret_12345");
+    expect(String(body.message)).toContain("[REDACTED]");
+
+    await Promise.all([clientTransport.close(), serverTransport.close()]);
+  });
+});

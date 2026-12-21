@@ -1,0 +1,99 @@
+export type TransportMode = "stdio" | "http";
+
+export type McpServerConfig = {
+  apiKey: string;
+  baseUrl?: string;
+  timeoutMs?: number;
+  allowPurchase: boolean;
+  maxOrderIdr: number;
+  transport: TransportMode;
+  httpHost: string;
+  httpPort: number;
+};
+
+export class McpConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "McpConfigError";
+  }
+}
+
+function parseBoolEnv(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1") return true;
+  if (normalized === "false" || normalized === "0" || normalized === "") return false;
+  throw new McpConfigError(
+    `Nilai boolean tidak valid pada TRANSPPOB_MCP_ALLOW_PURCHASE: "${raw}" (gunakan "true" atau "false").`,
+  );
+}
+
+function parseNonNegativeIntEnv(raw: string | undefined, name: string, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new McpConfigError(`${name} harus berupa bilangan bulat non-negatif, bukan "${raw}".`);
+  }
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n < 0) {
+    throw new McpConfigError(`${name} di luar rentang bilangan bulat aman.`);
+  }
+  return n;
+}
+
+export function loadConfigFromEnv(env: Record<string, string | undefined> = process.env, argv: string[] = []): McpServerConfig {
+  const apiKey = env.TRANSPPOB_API_KEY?.trim() ?? "";
+  if (!apiKey) {
+    throw new McpConfigError(
+      "TRANSPPOB_API_KEY wajib diisi (kunci API sandbox atau produksi TransPPOB).",
+    );
+  }
+
+  const baseUrl = env.TRANSPPOB_BASE_URL?.trim() || undefined;
+  const timeoutMsRaw = env.TRANSPPOB_TIMEOUT_MS?.trim();
+  const timeoutMs = timeoutMsRaw
+    ? parseNonNegativeIntEnv(timeoutMsRaw, "TRANSPPOB_TIMEOUT_MS", 30000)
+    : undefined;
+  if (timeoutMs !== undefined && timeoutMs <= 0) {
+    throw new McpConfigError("TRANSPPOB_TIMEOUT_MS harus lebih dari 0.");
+  }
+
+  const allowPurchase = parseBoolEnv(env.TRANSPPOB_MCP_ALLOW_PURCHASE);
+  const maxOrderIdr = parseNonNegativeIntEnv(
+    env.TRANSPPOB_MCP_MAX_ORDER_IDR,
+    "TRANSPPOB_MCP_MAX_ORDER_IDR",
+    0,
+  );
+
+  let transport: TransportMode = env.TRANSPPOB_MCP_TRANSPORT?.trim().toLowerCase() === "http" ? "http" : "stdio";
+  let httpHost = env.TRANSPPOB_MCP_HOST?.trim() || "127.0.0.1";
+  let httpPort = parseNonNegativeIntEnv(env.TRANSPPOB_MCP_PORT, "TRANSPPOB_MCP_PORT", 8787);
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--http") {
+      transport = "http";
+    } else if (arg === "--stdio") {
+      transport = "stdio";
+    } else if (arg === "--host" && argv[i + 1]) {
+      httpHost = argv[++i]!.trim() || "127.0.0.1";
+    } else if (arg === "--port" && argv[i + 1]) {
+      httpPort = parseNonNegativeIntEnv(argv[++i], "--port", 8787);
+    }
+  }
+
+  if (httpPort <= 0 || httpPort > 65535) {
+    throw new McpConfigError(`Port HTTP tidak valid: ${httpPort} (harus 1..65535).`);
+  }
+
+  return {
+    apiKey,
+    baseUrl,
+    timeoutMs,
+    allowPurchase,
+    maxOrderIdr,
+    transport,
+    httpHost,
+    httpPort,
+  };
+}
