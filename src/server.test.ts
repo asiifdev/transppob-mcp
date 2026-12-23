@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -410,5 +411,41 @@ describe("izin komplain dari env", () => {
   });
   it("nilai asing ditolak, bukan dianggap izin (negatif)", () => {
     expect(() => loadConfigFromEnv({ ...base, TRANSPPOB_MCP_ALLOW_COMPLAINT: "mungkin" }, [])).toThrow(McpConfigError);
+  });
+});
+
+// README dibaca pengguna dan penulis artikel situs: parameternya harus sama persis dengan yang diterima server.
+describe("tabel parameter di README", () => {
+  it("memuat setiap tool dan parameternya, tanpa tambahan", async () => {
+    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    const table = readme.split("### Parameter tiap tool")[1]?.split("Ajukan komplain pada hari")[0] ?? "";
+    const { client } = await connectPair(vi.fn<typeof fetch>());
+    const { tools } = await client.listTools();
+    for (const tool of tools) {
+      const row = table.split("\n").find((l) => l.startsWith(`| \`${tool.name}\` |`));
+      expect(row, tool.name).toBeDefined();
+      // nilai pilihan ditulis di dalam kurung, jadi bukan bagian dari daftar parameter
+      const named = [...(row ?? "").split("|")[2]!.replace(/\([^)]*\)/g, "").matchAll(/`([a-z_]+)`/g)].map((m) => m[1]);
+      expect(named.sort(), tool.name).toEqual(Object.keys(tool.inputSchema.properties ?? {}).sort());
+      for (const [name, schema] of Object.entries(tool.inputSchema.properties ?? {})) {
+        for (const value of (schema as { enum?: string[] }).enum ?? []) {
+          expect(row, `${tool.name}.${name}`).toContain(`\`${value}\``);
+        }
+      }
+    }
+    expect(table.split("\n").filter((l) => l.startsWith("| `"))).toHaveLength(tools.length);
+  });
+});
+
+// Versi ditulis di tiga berkas; registry menolak atau menyesatkan bila salah satu tertinggal.
+describe("nomor versi", () => {
+  it("sama di package.json, server.json, dan yang diumumkan server", async () => {
+    const read = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
+    const { version } = read("../package.json") as { version: string };
+    const listing = read("../server.json") as { version: string; packages: { version: string }[] };
+    const { client } = await connectPair(vi.fn<typeof fetch>());
+    expect(client.getServerVersion()?.version).toBe(version);
+    expect(listing.version).toBe(version);
+    expect(listing.packages.map((p) => p.version)).toEqual([version]);
   });
 });

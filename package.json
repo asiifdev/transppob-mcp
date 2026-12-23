@@ -1,6 +1,6 @@
 {
   "name": "@transppob/mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "mcpName": "io.github.asiifdev/transppob-mcp",
   "keywords": ["mcp", "model-context-protocol", "mcp-server", "ai-agent", "claude", "cursor", "ppob", "pulsa", "top-up", "digital-products", "payments", "indonesia"],
   "description": "Server MCP (Model Context Protocol) resmi untuk TransPPOB API: penelusuran katalog offers, cek identitas, saldo, transaksi, komplain, dan pemesanan aman berbatas anggaran.",

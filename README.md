@@ -94,6 +94,27 @@ claude mcp add transppob --env TRANSPPOB_API_KEY=sk_test_... -- npx -y @transppo
 13. `list_complaints` — Status komplain.
 14. `confirm_complaint_delivered` — Tandai produk sudah diterima. Butuh `TRANSPPOB_MCP_ALLOW_COMPLAINT=true`.
 
+### Parameter tiap tool
+
+Tidak ada saringan lain di luar yang tercantum. Status "masih tertunda" di riwayat transaksi adalah `processing` atau `pending_verification`.
+
+| Tool | Parameter |
+|---|---|
+| `search_offers` | `q`, `category`, `brand`, `type`, `min_price`, `max_price`, `cursor`, `limit` |
+| `get_offer` | `code` |
+| `check_balance` | tanpa parameter |
+| `check_identity` | `product_code`, `customer_no`, `extra_inputs`, `reference`, `idempotency_key` |
+| `create_order` | `reference`, `product_code`, `customer_no`, `extra_inputs`, `max_price` |
+| `confirm_postpaid_order` | `order_id` |
+| `get_order_status` | `order_id` (bukan `reference`) |
+| `list_categories` | tanpa parameter |
+| `list_transactions` | `status` (`created`, `processing`, `success`, `failed`, `rejected`, `pending_verification`, `reversed`), `reference`, `from` dan `to` (YYYY-MM-DD, WIB), `cursor`, `limit` |
+| `get_transaction` | `transaction_id` |
+| `list_balance_movements` | `cursor`, `limit` (tanpa saringan tanggal) |
+| `create_complaint` | `transaction_ids`, `reason` (`not_received`, `invalid_serial`, `wrong_product`, `cancel_request`, `other`), `note` |
+| `list_complaints` | `status` (`open`, `received`, `in_progress`, `refunded`, `delivered`, `closed`), `transaction_id`, `cursor`, `limit` |
+| `confirm_complaint_delivered` | `complaint_id` |
+
 Ajukan komplain pada hari transaksi yang sama (sampai 23.59 WIB). Kunci API perlu izin `transactions:write` untuk mengajukan.
 
 ## Mode HTTP
