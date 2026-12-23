@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import jsQR from "jsqr";
+import { PNG } from "pngjs";
 import { describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -72,7 +74,7 @@ describe("loadConfigFromEnv", () => {
 });
 
 describe("@transppob/mcp tools", () => {
-  it("mendaftarkan seluruh 18 tool dan melayani operasi baca-saja", async () => {
+  it("mendaftarkan seluruh 19 tool dan melayani operasi baca-saja", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (url) => {
       const u = String(url);
       if (u.includes("/v1/catalog/products?")) {
@@ -139,6 +141,7 @@ describe("@transppob/mcp tools", () => {
       "list_transactions",
       "report_topup_payment",
       "search_offers",
+      "show_topup_qr",
     ]);
 
     const offersRes = await client.callTool({ name: "search_offers", arguments: { q: "Mobile", limit: 5 } });
@@ -607,5 +610,110 @@ describe("cek identitas lewat MCP", () => {
     expect(loadConfigFromEnv({ TRANSPPOB_API_KEY: "k" }).allowCheck).toBe(false);
     expect(loadConfigFromEnv({ TRANSPPOB_API_KEY: "k", TRANSPPOB_MCP_ALLOW_CHECK: "true" }).allowCheck).toBe(true);
     expect(() => loadConfigFromEnv({ TRANSPPOB_API_KEY: "k", TRANSPPOB_MCP_ALLOW_CHECK: "ya" })).toThrow(McpConfigError);
+  });
+});
+
+describe("QRIS top-up", () => {
+  // Payload karangan: bukan QRIS sungguhan, panjangnya mendekati yang asli.
+  const payload = `00020101021226-UJI-BUKAN-QRIS-ASLI-${"1234567890".repeat(18)}6304ABCD`;
+  const bill = (over: Record<string, unknown> = {}) => ({
+    id: "top_uji1",
+    status: "pending",
+    method: "qris_dynamic",
+    qr_payload: payload,
+    expires_at: new Date(Date.now() + 600_000).toISOString(),
+    ...over,
+  });
+  const run = async (
+    data: Record<string, unknown>,
+    opts: { name?: string; openQr?: boolean; transport?: "stdio" | "http"; openFile?: (p: string) => Promise<boolean> } = {},
+  ) => {
+    const openFile = vi.fn(opts.openFile ?? (async () => true));
+    const sdk = new TransPPOBClient("tpb_test_secret_12345", {
+      baseUrl: "https://sandbox-api.transppob.asia/v1",
+      fetchImpl: vi.fn<typeof fetch>(async () => makeJsonResponse(200, { data })),
+    });
+    const server = createTransPPOBMcpServer({
+      config: { apiKey: "tpb_test_secret_12345", allowPurchase: false, maxOrderIdr: 0, allowTopup: true, openQr: opts.openQr ?? true, transport: opts.transport ?? "stdio" },
+      client: sdk,
+      openFile,
+    });
+    const client = new Client({ name: "t", version: "1" }, { capabilities: {} });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(b), client.connect(a)]);
+    const name = opts.name ?? "create_topup";
+    const args = name === "create_topup" ? { reference: "isi-qris-1", amount: 50_000, method: "qris_dynamic" } : { topup_id: "top_uji1" };
+    const result = await client.callTool({ name, arguments: args });
+    const content = result.content as Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+    return { result, content, json: JSON.parse(content[0]!.text!) as { qris?: { qr_file?: string; opened: boolean; note: string }; code?: string }, openFile };
+  };
+  const decode = (png: Buffer) => {
+    const img = PNG.sync.read(png);
+    return jsQR(new Uint8ClampedArray(img.data), img.width, img.height)?.data;
+  };
+
+  it("membuat gambar yang bila dipindai berisi payload persis, menyimpannya, dan membukanya", async () => {
+    const { content, json, openFile } = await run(bill());
+    const file = json.qris!.qr_file!;
+    expect(json.qris!.opened).toBe(true);
+    expect(openFile).toHaveBeenCalledWith(file);
+    expect(file).toMatch(/transppob-qris-.*top_uji1\.png$/);
+    expect(statSync(file).mode & 0o077).toBe(0);
+    expect(decode(readFileSync(file))).toBe(payload);
+    expect(content[1]).toMatchObject({ type: "image", mimeType: "image/png" });
+    expect(decode(Buffer.from(content[1]!.data!, "base64"))).toBe(payload);
+  });
+
+  it("show_topup_qr membuka lagi tagihan yang masih pending", async () => {
+    const { json, openFile } = await run(bill(), { name: "show_topup_qr" });
+    expect(json.qris!.opened).toBe(true);
+    expect(openFile).toHaveBeenCalledOnce();
+  });
+
+  it("tidak menampilkan QRIS yang tidak layak dibayar", async () => {
+    for (const over of [
+      { status: "credited" },
+      { status: "expired" },
+      { expires_at: new Date(Date.now() - 1000).toISOString() },
+      { qr_payload: null },
+      { method: "bank_transfer" },
+    ]) {
+      const created = await run(bill(over));
+      expect(created.content).toHaveLength(1);
+      expect(created.openFile).not.toHaveBeenCalled();
+      const shown = await run(bill(over), { name: "show_topup_qr" });
+      expect(shown.result.isError).toBe(true);
+      expect(shown.json.code).toBe("qris_unavailable");
+      expect(shown.openFile).not.toHaveBeenCalled();
+    }
+  });
+
+  it("gagal membuka tidak menggagalkan tagihan; berkas dan gambar tetap diberikan", async () => {
+    const { result, content, json } = await run(bill(), { openFile: async () => Promise.reject(new Error("tanpa layar")) });
+    expect(result.isError).toBeFalsy();
+    expect(json.qris!.opened).toBe(false);
+    expect(json.qris!.qr_file).toBeDefined();
+    expect(content).toHaveLength(2);
+  });
+
+  it("tidak membuka bila dimatikan, dan mode HTTP tidak menulis berkas di server", async () => {
+    const off = await run(bill(), { openQr: false });
+    expect(off.openFile).not.toHaveBeenCalled();
+    expect(off.json.qris!.qr_file).toBeDefined();
+    const http = await run(bill(), { transport: "http" });
+    expect(http.openFile).not.toHaveBeenCalled();
+    expect(http.json.qris!.qr_file).toBeUndefined();
+    expect(http.content).toHaveLength(2);
+  });
+
+  it("id tagihan tidak bisa keluar dari folder QRIS", async () => {
+    const { json } = await run(bill({ id: "../../../etc/passwd" }));
+    expect(json.qris!.qr_file).toMatch(/transppob-qris-[^/]+\/etcpasswd\.png$/);
+  });
+
+  it("TRANSPPOB_MCP_OPEN_QR baku menyala, bisa dimatikan, nilai asing ditolak", () => {
+    expect(loadConfigFromEnv({ TRANSPPOB_API_KEY: "k" }).openQr).toBe(true);
+    expect(loadConfigFromEnv({ TRANSPPOB_API_KEY: "k", TRANSPPOB_MCP_OPEN_QR: "false" }).openQr).toBe(false);
+    expect(() => loadConfigFromEnv({ TRANSPPOB_API_KEY: "k", TRANSPPOB_MCP_OPEN_QR: "tidak" })).toThrow(McpConfigError);
   });
 });

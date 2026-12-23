@@ -1,13 +1,31 @@
 {
   "name": "@transppob/mcp",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "mcpName": "io.github.asiifdev/transppob-mcp",
-  "keywords": ["mcp", "model-context-protocol", "mcp-server", "ai-agent", "claude", "cursor", "ppob", "pulsa", "top-up", "digital-products", "payments", "indonesia"],
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "ai-agent",
+    "claude",
+    "cursor",
+    "ppob",
+    "pulsa",
+    "top-up",
+    "digital-products",
+    "payments",
+    "indonesia"
+  ],
   "description": "Server MCP (Model Context Protocol) resmi untuk TransPPOB API: penelusuran katalog offers, cek identitas, saldo, top-up, transaksi, komplain, dan pemesanan aman berbatas anggaran.",
   "license": "MIT",
   "homepage": "https://github.com/asiifdev/transppob-mcp#readme",
-  "repository": { "type": "git", "url": "git+https://github.com/asiifdev/transppob-mcp.git" },
-  "bugs": { "url": "https://github.com/asiifdev/transppob-mcp/issues" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/asiifdev/transppob-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/asiifdev/transppob-mcp/issues"
+  },
   "author": "PT Asiifdev Digital Agency",
   "type": "module",
   "bin": {
@@ -21,7 +39,11 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist", "README.md", "LICENSE"],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -30,10 +52,15 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
     "@transppob/sdk": "^0.1.7",
+    "qrcode": "1.5.4",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
+    "@types/pngjs": "6.0.5",
+    "@types/qrcode": "1.5.6",
+    "jsqr": "1.4.0",
+    "pngjs": "7.0.0",
     "typescript": "5.9.3",
     "vitest": "5.1.2"
   }

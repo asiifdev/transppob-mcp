@@ -2,10 +2,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { TransPPOBClient } from "@transppob/sdk";
 import { z } from "zod";
 import type { McpServerConfig } from "./config.js";
+import { openWithSystemViewer, payableQris, qrPng, saveQr, type OpenFile } from "./qr.js";
 
 export type TransPPOBMcpOptions = {
-  config: Pick<McpServerConfig, "apiKey" | "baseUrl" | "timeoutMs" | "allowPurchase" | "maxOrderIdr"> & { allowComplaint?: boolean; allowTopup?: boolean; allowCheck?: boolean };
+  config: Pick<McpServerConfig, "apiKey" | "baseUrl" | "timeoutMs" | "allowPurchase" | "maxOrderIdr"> & { allowComplaint?: boolean; allowTopup?: boolean; allowCheck?: boolean; openQr?: boolean; transport?: McpServerConfig["transport"] };
   client?: TransPPOBClient;
+  /** Pengganti pembuka berkas sistem (untuk uji atau host khusus). */
+  openFile?: OpenFile;
 };
 
 // Keluaran ringkas (tanpa indentasi): dibaca model, jadi spasi hanya membuang token.
@@ -13,7 +16,7 @@ const DEFAULT_LIMIT = 20;
 
 const INSTRUCTIONS = [
   "TransPPOB: katalog, pesanan, transaksi, saldo, top-up saldo, dan komplain produk digital.",
-  "create_topup hanya membuat tagihan: merchant membayarnya sendiri, dan di produksi saldo bertambah setelah pembayaran terverifikasi (status credited). QRIS tidak bisa dipindai dari chat, arahkan ke panel merchant menu Top-up. Panggil report_topup_payment hanya bila pengguna menyatakan sudah membayar.",
+  "create_topup hanya membuat tagihan: merchant membayarnya sendiri, dan di produksi saldo bertambah setelah pembayaran terverifikasi (status credited). Untuk QRIS, gambarnya otomatis dibuka di layar pengguna (ulangi dengan show_topup_qr); sebutkan qr_file bila jendelanya tidak muncul. Jangan menggambar QR sendiri dengan karakter teks. Panggil report_topup_payment hanya bila pengguna menyatakan sudah membayar.",
   "Status pending, processing, atau pending_verification BUKAN gagal: jangan membeli ulang; cek status lagi.",
   "Untuk mengulang permintaan beli, pakai reference yang sama.",
   "Status success belum menjamin produk diterima pelanggan. Bila pelanggan mengeluh, ajukan create_complaint pada hari yang sama memakai transaction_id (ada di hasil order atau list_transactions). Jangan mengajukan komplain tanpa keluhan nyata.",
@@ -22,7 +25,7 @@ const INSTRUCTIONS = [
 const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
 type ToolTextResult = {
-  content: Array<{ type: "text"; text: string }>;
+  content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>;
   isError?: boolean;
 };
 
@@ -99,7 +102,7 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
     });
 
-  const server = new McpServer({ name: "transppob", version: "0.4.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "transppob", version: "0.5.0" }, { instructions: INSTRUCTIONS });
 
   const run = async (call: () => Promise<unknown>): Promise<ToolTextResult> => {
     try {
@@ -116,6 +119,40 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
     config.allowTopup
       ? null
       : rejectGuard("topup_disabled", "Top-up lewat MCP belum diizinkan. Set TRANSPPOB_MCP_ALLOW_TOPUP=true untuk mengaktifkan.");
+  // Server di mesin pengguna (stdio) boleh menyimpan dan membuka gambar; di mode HTTP gambarnya hanya dilampirkan.
+  const local = config.transport !== "http";
+  const openFile = options.openFile ?? openWithSystemViewer;
+  // Tagihan sudah terbentuk saat ini dipanggil, jadi kegagalan menggambar atau membuka tidak boleh menjadi galat.
+  const withQris = async (result: { data?: unknown }): Promise<ToolTextResult> => {
+    const topup = (result.data ?? {}) as Parameters<typeof payableQris>[0];
+    const qris = payableQris(topup, Date.now());
+    if (!("payload" in qris)) return formatSuccess(result);
+    let png: Buffer;
+    try {
+      png = await qrPng(qris.payload);
+    } catch {
+      return formatSuccess({ ...result, qris: { note: "Gambar QRIS gagal dibuat; bayar lewat panel merchant menu Top-up." } });
+    }
+    let file: string | undefined;
+    let opened = false;
+    if (local) {
+      try {
+        file = await saveQr(String(topup.id ?? ""), png);
+        if (config.openQr) opened = await openFile(file);
+      } catch {
+        // Gambar tetap dilampirkan di bawah.
+      }
+    }
+    const note = opened
+      ? "QRIS sudah dibuka di layar. Pindai dengan aplikasi bank atau e-wallet, pastikan nominalnya sama dengan amount_payable, dan bayar sebelum expires_at."
+      : file
+        ? "Buka berkas qr_file lalu pindai, pastikan nominalnya sama dengan amount_payable, dan bayar sebelum expires_at."
+        : "Gambar QRIS terlampir. Bila tidak tampil, bayar lewat panel merchant menu Top-up.";
+    const shown = formatSuccess({ ...result, qris: { ...(file ? { qr_file: file } : {}), opened, note } });
+    shown.content.push({ type: "image", data: png.toString("base64"), mimeType: "image/png" });
+    return shown;
+  };
+
   // Parameter yang tidak diisi tidak ikut dikirim.
   const defined = <T extends Record<string, unknown>>(o: T): { [K in keyof T]?: Exclude<T[K], undefined> } =>
     Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== "")) as never;
@@ -523,7 +560,7 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
     {
       title: "Buat Tagihan Top-up",
       description:
-        "Membuat tagihan isi saldo (QRIS atau transfer bank). Tidak memindahkan uang: merchant membayar sendiri sesuai amount_payable sebelum expires_at. Untuk mengulang permintaan yang sama pakai reference yang sama.",
+        "Membuat tagihan isi saldo (QRIS atau transfer bank); untuk QRIS gambarnya langsung dibuka di layar. Tidak memindahkan uang: merchant membayar sendiri sesuai amount_payable sebelum expires_at. Untuk mengulang permintaan yang sama pakai reference yang sama.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         reference: z
@@ -531,7 +568,7 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
           .regex(/^[\x21-\x7e]{4,64}$/)
           .describe("ID permintaan milik Anda (4-64 karakter tanpa spasi). Baru untuk tiap top-up baru."),
         amount: z.number().int().min(10_000).describe("Nominal top-up dalam rupiah, minimal 10000."),
-        method: z.enum(["qris_dynamic", "bank_transfer"]).describe("Cara bayar. Transfer bank bisa dibayar langsung dari rincian di chat."),
+        method: z.enum(["qris_dynamic", "bank_transfer"]).describe("Cara bayar: qris_dynamic (dipindai) atau bank_transfer."),
         bank: z.enum(["bsi", "bca", "seabank"]).optional().describe("Wajib bila method=bank_transfer, kosongkan untuk QRIS."),
       },
     },
@@ -541,7 +578,30 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       if ((method === "bank_transfer") !== (bank !== undefined)) {
         return rejectGuard("invalid_bank", "bank wajib untuk bank_transfer dan tidak dipakai untuk qris_dynamic.");
       }
-      return run(() => client.topups.create({ amount, method, ...(bank ? { bank } : {}) }, reference));
+      try {
+        return await withQris(await client.topups.create({ amount, method, ...(bank ? { bank } : {}) }, reference));
+      } catch (err) {
+        return formatError(err, config.apiKey);
+      }
+    },
+  );
+
+  server.registerTool(
+    "show_topup_qr",
+    {
+      title: "Tampilkan QRIS Top-up",
+      description: "Membuka lagi gambar QRIS dari tagihan top-up yang masih pending. Tidak membuat tagihan dan tidak memindahkan uang.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: { topup_id: z.string().min(1).max(64).describe("ID top-up (top_...).") },
+    },
+    async ({ topup_id }) => {
+      try {
+        const result = await client.topups.get(topup_id);
+        const qris = payableQris(result.data as Parameters<typeof payableQris>[0], Date.now());
+        return "payload" in qris ? await withQris(result) : rejectGuard("qris_unavailable", qris.reason);
+      } catch (err) {
+        return formatError(err, config.apiKey);
+      }
     },
   );
 
