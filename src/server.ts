@@ -99,7 +99,7 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
     });
 
-  const server = new McpServer({ name: "transppob", version: "0.3.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "transppob", version: "0.3.1" }, { instructions: INSTRUCTIONS });
 
   const run = async (call: () => Promise<unknown>): Promise<ToolTextResult> => {
     try {
@@ -124,69 +124,47 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
     limit: z.number().int().min(1).max(100).optional().describe(`Jumlah item (1-100, baku ${DEFAULT_LIMIT}).`),
   };
 
+  // Katalog produk (/catalog/products) adalah satu-satunya sumber product_code yang diterima POST /orders.
+  // Ikon dan jejak pohon katalog dibuang: tidak berguna bagi agen dan memboroskan konteks.
+  const slim = ({ icon, path, kind, ...product }: Record<string, unknown>) => product;
+
   server.registerTool(
     "search_offers",
     {
-      title: "Cari Katalog Offers TransPPOB",
+      title: "Cari Produk TransPPOB",
       description:
-        "Cari produk digital di katalog publik/merchant TransPPOB berdasarkan kata kunci, kategori (pulsa, data, game, app, voucher, pln_token, pln_bill, ewallet, dll.), brand, rentang harga, dan paginasi kursor.",
-      annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+        "Cari produk digital yang bisa dipesan berdasarkan kata kunci, kategori (lihat list_categories), dan brand/operator. Hasil: yang tersedia lebih dulu, lalu termurah, dengan harga jual Anda. Field code adalah product_code untuk create_order.",
+      annotations: READ_ONLY,
       inputSchema: {
         q: z.string().min(1).max(120).optional().describe("Kata kunci pencarian produk."),
         category: z.string().min(1).max(64).optional().describe("Slug kategori produk."),
-        brand: z.string().min(1).max(64).optional().describe("Slug brand/operator produk."),
-        type: z.string().min(1).max(64).optional().describe("Tipe offer (offer_type)."),
-        min_price: z.number().int().nonnegative().optional().describe("Harga minimum (IDR)."),
-        max_price: z.number().int().positive().optional().describe("Harga maksimum (IDR)."),
-        cursor: z.string().min(1).optional().describe("Kursor halaman berikutnya."),
-        limit: z.number().int().min(1).max(100).optional().describe("Jumlah item per halaman (1-100)."),
+        brand: z.string().min(1).max(64).optional().describe("Slug brand/operator, mis. telkomsel atau dana."),
+        available: z.boolean().optional().describe("true = hanya yang sedang tersedia."),
+        ...paging,
       },
     },
-    async (args) => {
-      try {
-        const res = await client.offers.list({
-          ...(args.q ? { q: args.q } : {}),
-          ...(args.category ? { category: args.category } : {}),
-          ...(args.brand ? { brand: args.brand } : {}),
-          ...(args.type ? { type: args.type as never } : {}),
-          ...(args.min_price !== undefined ? { min_price: args.min_price } : {}),
-          ...(args.max_price !== undefined ? { max_price: args.max_price } : {}),
-          ...(args.cursor ? { cursor: args.cursor } : {}),
-          limit: args.limit ?? DEFAULT_LIMIT,
-        });
-        return formatSuccess(res);
-      } catch (err) {
-        return formatError(err, config.apiKey);
-      }
-    },
+    ({ q, brand, limit, ...rest }) =>
+      run(async () => {
+        const res = await client.catalog.searchProducts(q as string, defined({ ...rest, provider: brand, limit: limit ?? DEFAULT_LIMIT }));
+        return { ...res, data: res.data.map((p) => slim(p as unknown as Record<string, unknown>)) };
+      }),
   );
 
   server.registerTool(
     "get_offer",
     {
-      title: "Detail Offer Produk",
-      description: "Ambil spesifikasi lengkap, harga IDR, dan status ketersediaan satu produk berdasarkan kode offer.",
-      annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      title: "Detail Produk",
+      description: "Harga, ketersediaan, dan input yang dibutuhkan (input_schema) satu produk berdasarkan product_code.",
+      annotations: READ_ONLY,
       inputSchema: {
-        code: z.string().min(1).max(120).describe("Kode produk (product_code) yang ingin diperiksa."),
+        code: z.string().min(1).max(120).describe("Kode produk (field code dari search_offers)."),
       },
     },
-    async ({ code }) => {
-      try {
-        const offer = await client.offers.get(code);
-        return formatSuccess(offer);
-      } catch (err) {
-        return formatError(err, config.apiKey);
-      }
-    },
+    ({ code }) =>
+      run(async () => {
+        const res = await client.catalog.getProduct(code);
+        return { ...res, data: slim(res.data as unknown as Record<string, unknown>) };
+      }),
   );
 
   server.registerTool(
@@ -297,18 +275,17 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       }
 
       try {
-        const offerRes = await client.offers.get(args.product_code);
-        const offer = offerRes.data;
-        if (!offer.available) {
+        const { data: product } = await client.catalog.getProduct(args.product_code);
+        if (!product.available) {
           return rejectGuard(
             "offer_unavailable",
-            `Produk ${args.product_code} sedang tidak tersedia${offer.reason ? `: ${offer.reason}` : ""}.`,
+            `Produk ${args.product_code} sedang tidak tersedia${product.unavailable_reason ? `: ${product.unavailable_reason}` : ""}.`,
           );
         }
-        if (offer.payment_type === "prepaid" && offer.price.amount > config.maxOrderIdr) {
+        if (product.payment_type === "prepaid" && product.price.amount > config.maxOrderIdr) {
           return rejectGuard(
             "budget_exceeded",
-            `Harga produk ${args.product_code} (${offer.price.amount} IDR) melebihi batas anggaran (${config.maxOrderIdr} IDR).`,
+            `Harga produk ${args.product_code} (${product.price.amount} IDR) melebihi batas anggaran (${config.maxOrderIdr} IDR).`,
           );
         }
 

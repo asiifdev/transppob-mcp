@@ -81,8 +81,8 @@ claude mcp add transppob --env TRANSPPOB_API_KEY=sk_test_... -- npx -y @transppo
 
 ## Daftar Tool MCP
 
-1. `search_offers` — Cari katalog offers berdasarkan kata kunci, kategori, brand, rentang harga, dan kursor.
-2. `get_offer` — Detail lengkap dan ketersediaan satu produk berdasarkan `code`.
+1. `search_offers` — Cari produk yang bisa dipesan berdasarkan kata kunci, kategori, dan brand; hasilnya memuat `code` untuk `create_order`.
+2. `get_offer` — Harga, ketersediaan, dan input yang dibutuhkan satu produk berdasarkan `code`.
 3. `check_balance` — Cek saldo dompet akun merchant pada environment API key aktif.
 4. `check_identity` — Validasi nomor pelanggan / ID game / rekening e-wallet / meter PLN (`/v1/checks`).
 5. `create_order` — Buat transaksi prabayar atau inquiry pascabayar (terjaga guard pembelian & batas IDR).
@@ -106,7 +106,7 @@ Tidak ada saringan lain di luar yang tercantum. Status "masih tertunda" di riway
 
 | Tool | Parameter |
 |---|---|
-| `search_offers` | `q`, `category`, `brand`, `type`, `min_price`, `max_price`, `cursor`, `limit` |
+| `search_offers` | `q`, `category`, `brand`, `available`, `cursor`, `limit` |
 | `get_offer` | `code` |
 | `check_balance` | tanpa parameter |
 | `check_identity` | `product_code`, `customer_no`, `extra_inputs`, `reference`, `idempotency_key` |

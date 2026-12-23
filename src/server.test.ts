@@ -74,12 +74,12 @@ describe("@transppob/mcp tools", () => {
   it("mendaftarkan seluruh 18 tool dan melayani operasi baca-saja", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (url) => {
       const u = String(url);
-      if (u.includes("/v1/offers?")) {
+      if (u.includes("/v1/catalog/products?")) {
         return makeJsonResponse(200, {
           data: [{ code: "ML-86", name: "Mobile Legends 86 Diamonds", price: { amount: 20000, currency: "IDR" } }],
         });
       }
-      if (u.endsWith("/v1/offers/ML-86")) {
+      if (u.endsWith("/v1/catalog/products/ML-86")) {
         return makeJsonResponse(200, {
           data: {
             code: "ML-86",
@@ -187,9 +187,51 @@ describe("@transppob/mcp tools", () => {
     await Promise.all([clientTransport.close(), serverTransport.close()]);
   });
 
+  it("mencari di katalog produk yang dipakai untuk memesan, bukan /offers, dan membuang hiasan tampilan", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      makeJsonResponse(200, {
+        data: [{ code: "pulsa.telkomsel.umum.telkomsel-5-000", name: "Telkomsel 5.000", kind: "product", price: { amount: 5800, currency: "IDR" }, available: true, icon: { url: "x" }, path: [{ slug: "pulsa" }] }],
+        meta: { next_cursor: null },
+      }),
+    );
+    const { client, clientTransport, serverTransport } = await connectPair(fetchMock);
+
+    const res = await client.callTool({ name: "search_offers", arguments: { category: "pulsa", brand: "telkomsel" } });
+    const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    expect(url.pathname).toBe("/v1/catalog/products");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ category: "pulsa", provider: "telkomsel", limit: "20" });
+    const rows = parseToolJson(res).data as Record<string, unknown>[];
+    expect(rows[0]).toMatchObject({ code: "pulsa.telkomsel.umum.telkomsel-5-000", price: { amount: 5800 } });
+    expect(rows[0]).not.toHaveProperty("icon");
+    expect(rows[0]).not.toHaveProperty("path");
+
+    await Promise.all([clientTransport.close(), serverTransport.close()]);
+  });
+
+  it("tidak membuat pesanan untuk produk tak tersedia atau kode tak dikenal", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url) =>
+      String(url).endsWith("/v1/catalog/products/HABIS")
+        ? makeJsonResponse(200, { data: { code: "HABIS", payment_type: "prepaid", price: { amount: 1000, currency: "IDR" }, available: false, unavailable_reason: "out_of_stock" } })
+        : makeJsonResponse(404, { error: { code: "not_found", message: "Produk tidak ditemukan." } }),
+    );
+    const { client, clientTransport, serverTransport } = await connectPair(fetchMock, { allowPurchase: true, maxOrderIdr: 50000 });
+
+    const order = (product_code: string) => client.callTool({ name: "create_order", arguments: { reference: "mcp-" + product_code, product_code, customer_no: "123" } });
+    const habis = await order("HABIS");
+    expect(habis.isError).toBe(true);
+    expect(parseToolJson(habis).code).toBe("offer_unavailable");
+    expect(String(parseToolJson(habis).message)).toContain("out_of_stock");
+    const asing = await order("TIDAK-ADA");
+    expect(asing.isError).toBe(true);
+    expect(parseToolJson(asing).code).toBe("not_found");
+    expect(fetchMock.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+
+    await Promise.all([clientTransport.close(), serverTransport.close()]);
+  });
+
   it("menolak pembelian saat maxOrderIdr=0 atau harga produk melebihi anggaran", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (url) => {
-      if (String(url).endsWith("/v1/offers/ML-BIG")) {
+      if (String(url).endsWith("/v1/catalog/products/ML-BIG")) {
         return makeJsonResponse(200, {
           data: {
             code: "ML-BIG",
@@ -226,14 +268,14 @@ describe("@transppob/mcp tools", () => {
     expect(overRes.isError).toBe(true);
     expect(parseToolJson(overRes).code).toBe("budget_exceeded");
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/v1/offers/ML-BIG");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/v1/catalog/products/ML-BIG");
     await Promise.all([capped.clientTransport.close(), capped.serverTransport.close()]);
   });
 
   it("berhasil create_order dalam batas anggaran dan memeriksa nominal tagihan sebelum confirm_postpaid_order", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
       const u = String(url);
-      if (u.endsWith("/v1/offers/TSEL-10")) {
+      if (u.endsWith("/v1/catalog/products/TSEL-10")) {
         return makeJsonResponse(200, {
           data: {
             code: "TSEL-10",
