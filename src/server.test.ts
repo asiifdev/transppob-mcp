@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { TransPPOBClient } from "@transppob/sdk";
-import { loadConfigFromEnv, McpConfigError } from "./config.js";
+import { isTrustedHttpRequest, loadConfigFromEnv, McpConfigError } from "./config.js";
 import { createTransPPOBMcpServer } from "./server.js";
 
 function makeJsonResponse(status: number, body: unknown): Response {
@@ -14,7 +14,7 @@ function makeJsonResponse(status: number, body: unknown): Response {
 
 async function connectPair(
   fetchImpl: typeof fetch,
-  overrides: { allowPurchase?: boolean; maxOrderIdr?: number } = {},
+  overrides: { allowPurchase?: boolean; maxOrderIdr?: number; allowComplaint?: boolean } = {},
 ) {
   const sdkClient = new TransPPOBClient("tpb_test_secret_12345", {
     baseUrl: "https://sandbox-api.transppob.asia/v1",
@@ -26,6 +26,7 @@ async function connectPair(
       baseUrl: "https://sandbox-api.transppob.asia/v1",
       allowPurchase: overrides.allowPurchase ?? false,
       maxOrderIdr: overrides.maxOrderIdr ?? 0,
+      allowComplaint: overrides.allowComplaint ?? false,
     },
     client: sdkClient,
   });
@@ -68,7 +69,7 @@ describe("loadConfigFromEnv", () => {
 });
 
 describe("@transppob/mcp tools", () => {
-  it("mendaftarkan seluruh 7 tool standar dan melayani operasi baca-saja", async () => {
+  it("mendaftarkan seluruh 14 tool dan melayani operasi baca-saja", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (url) => {
       const u = String(url);
       if (u.includes("/v1/offers?")) {
@@ -119,10 +120,17 @@ describe("@transppob/mcp tools", () => {
     expect(list.tools.map((t) => t.name).sort()).toEqual([
       "check_balance",
       "check_identity",
+      "confirm_complaint_delivered",
       "confirm_postpaid_order",
+      "create_complaint",
       "create_order",
       "get_offer",
       "get_order_status",
+      "get_transaction",
+      "list_balance_movements",
+      "list_categories",
+      "list_complaints",
+      "list_transactions",
       "search_offers",
     ]);
 
@@ -336,5 +344,71 @@ describe("@transppob/mcp tools", () => {
     expect(String(body.message)).toContain("[REDACTED]");
 
     await Promise.all([clientTransport.close(), serverTransport.close()]);
+  });
+});
+
+describe("komplain dan transaksi lewat MCP", () => {
+  it("komplain ditolak tanpa TRANSPPOB_MCP_ALLOW_COMPLAINT, tanpa panggilan HTTP (negatif)", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const { client, clientTransport, serverTransport } = await connectPair(fetchMock);
+    for (const call of [
+      { name: "create_complaint", arguments: { transaction_ids: ["txn_1"], reason: "not_received" } },
+      { name: "confirm_complaint_delivered", arguments: { complaint_id: "cmp_1" } },
+    ]) {
+      const res = await client.callTool(call);
+      expect(res.isError).toBe(true);
+      expect(parseToolJson(res).code).toBe("complaint_disabled");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    await Promise.all([clientTransport.close(), serverTransport.close()]);
+  });
+
+  it("mengajukan komplain dan membaca transaksi dengan batas baku (positif)", async () => {
+    const calls: Array<{ url: string; body?: string }> = [];
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      calls.push({ url: String(url), body: init?.body ? String(init.body) : undefined });
+      return makeJsonResponse(200, { data: [] });
+    });
+    const { client, clientTransport, serverTransport } = await connectPair(fetchMock, { allowComplaint: true });
+    await client.callTool({ name: "create_complaint", arguments: { transaction_ids: ["txn_1"], reason: "invalid_serial" } });
+    await client.callTool({ name: "list_transactions", arguments: { status: "success" } });
+    await client.callTool({ name: "list_complaints", arguments: {} });
+    expect(calls[0]!.url).toMatch(/\/v1\/complaints$/);
+    expect(JSON.parse(calls[0]!.body!)).toEqual({ transaction_ids: ["txn_1"], reason: "invalid_serial" });
+    expect(calls[1]!.url).toContain("/v1/transactions?");
+    expect(calls[1]!.url).toContain("limit=20");
+    expect(calls[2]!.url).toContain("/v1/complaints?limit=20");
+    await Promise.all([clientTransport.close(), serverTransport.close()]);
+  });
+
+  it("alasan di luar daftar ditolak sebelum memanggil API (negatif)", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const { client, clientTransport, serverTransport } = await connectPair(fetchMock, { allowComplaint: true });
+    const res = await client.callTool({ name: "create_complaint", arguments: { transaction_ids: ["txn_1"], reason: "bebas" } });
+    expect(res.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await Promise.all([clientTransport.close(), serverTransport.close()]);
+  });
+});
+
+describe("mode HTTP lokal", () => {
+  it("menerima Host lokal dan menolak Host/Origin asing (DNS rebinding)", () => {
+    expect(isTrustedHttpRequest("127.0.0.1", { host: "127.0.0.1:8787" })).toBe(true);
+    expect(isTrustedHttpRequest("127.0.0.1", { host: "localhost:8787", origin: "http://localhost:3000" })).toBe(true);
+    expect(isTrustedHttpRequest("127.0.0.1", { host: "evil.example:8787" })).toBe(false);
+    expect(isTrustedHttpRequest("127.0.0.1", { host: "127.0.0.1:8787", origin: "https://evil.example" })).toBe(false);
+    expect(isTrustedHttpRequest("127.0.0.1", {})).toBe(false);
+    expect(isTrustedHttpRequest("0.0.0.0", { host: "mcp.internal" })).toBe(true);
+  });
+});
+
+describe("izin komplain dari env", () => {
+  const base = { TRANSPPOB_API_KEY: "kunci-uji" };
+  it("tertutup secara baku, terbuka hanya dengan true", () => {
+    expect(loadConfigFromEnv(base, []).allowComplaint).toBe(false);
+    expect(loadConfigFromEnv({ ...base, TRANSPPOB_MCP_ALLOW_COMPLAINT: "true" }, []).allowComplaint).toBe(true);
+  });
+  it("nilai asing ditolak, bukan dianggap izin (negatif)", () => {
+    expect(() => loadConfigFromEnv({ ...base, TRANSPPOB_MCP_ALLOW_COMPLAINT: "mungkin" }, [])).toThrow(McpConfigError);
   });
 });

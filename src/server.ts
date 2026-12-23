@@ -4,9 +4,21 @@ import { z } from "zod";
 import type { McpServerConfig } from "./config.js";
 
 export type TransPPOBMcpOptions = {
-  config: Pick<McpServerConfig, "apiKey" | "baseUrl" | "timeoutMs" | "allowPurchase" | "maxOrderIdr">;
+  config: Pick<McpServerConfig, "apiKey" | "baseUrl" | "timeoutMs" | "allowPurchase" | "maxOrderIdr"> & { allowComplaint?: boolean };
   client?: TransPPOBClient;
 };
+
+// Keluaran ringkas (tanpa indentasi): dibaca model, jadi spasi hanya membuang token.
+const DEFAULT_LIMIT = 20;
+
+const INSTRUCTIONS = [
+  "TransPPOB: katalog, pesanan, transaksi, saldo, dan komplain produk digital.",
+  "Status pending, processing, atau pending_verification BUKAN gagal: jangan membeli ulang; cek status lagi.",
+  "Untuk mengulang permintaan beli, pakai reference yang sama.",
+  "Status success belum menjamin produk diterima pelanggan. Bila pelanggan mengeluh, ajukan create_complaint pada hari yang sama memakai transaction_id (ada di hasil order atau list_transactions). Jangan mengajukan komplain tanpa keluhan nyata.",
+].join("\n");
+
+const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
 type ToolTextResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -23,7 +35,7 @@ function formatSuccess(payload: unknown): ToolTextResult {
     content: [
       {
         type: "text",
-        text: JSON.stringify(payload, null, 2),
+        text: JSON.stringify(payload),
       },
     ],
   };
@@ -48,7 +60,7 @@ function formatError(err: unknown, apiKey: string): ToolTextResult {
     content: [
       {
         type: "text",
-        text: JSON.stringify(details, null, 2),
+        text: JSON.stringify(details),
       },
     ],
   };
@@ -60,7 +72,7 @@ function rejectGuard(code: string, message: string): ToolTextResult {
     content: [
       {
         type: "text",
-        text: JSON.stringify({ error: true, code, message }, null, 2),
+        text: JSON.stringify({ error: true, code, message }),
       },
     ],
   };
@@ -75,10 +87,26 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
     });
 
-  const server = new McpServer({
-    name: "transppob",
-    version: "0.1.0",
-  });
+  const server = new McpServer({ name: "transppob", version: "0.2.0" }, { instructions: INSTRUCTIONS });
+
+  const run = async (call: () => Promise<unknown>): Promise<ToolTextResult> => {
+    try {
+      return formatSuccess(await call());
+    } catch (err) {
+      return formatError(err, config.apiKey);
+    }
+  };
+  const complaintGate = (): ToolTextResult | null =>
+    config.allowComplaint
+      ? null
+      : rejectGuard("complaint_disabled", "Komplain lewat MCP belum diizinkan. Set TRANSPPOB_MCP_ALLOW_COMPLAINT=true untuk mengaktifkan.");
+  // Parameter yang tidak diisi tidak ikut dikirim.
+  const defined = <T extends Record<string, unknown>>(o: T): { [K in keyof T]?: Exclude<T[K], undefined> } =>
+    Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== "")) as never;
+  const paging = {
+    cursor: z.string().min(1).optional().describe("Kursor halaman berikutnya."),
+    limit: z.number().int().min(1).max(100).optional().describe(`Jumlah item (1-100, baku ${DEFAULT_LIMIT}).`),
+  };
 
   server.registerTool(
     "search_offers",
@@ -112,7 +140,7 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
           ...(args.min_price !== undefined ? { min_price: args.min_price } : {}),
           ...(args.max_price !== undefined ? { max_price: args.max_price } : {}),
           ...(args.cursor ? { cursor: args.cursor } : {}),
-          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+          limit: args.limit ?? DEFAULT_LIMIT,
         });
         return formatSuccess(res);
       } catch (err) {
@@ -369,6 +397,101 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       } catch (err) {
         return formatError(err, config.apiKey);
       }
+    },
+  );
+
+  server.registerTool(
+    "list_categories",
+    { title: "Daftar Kategori Produk", description: "Slug kategori untuk dipakai di search_offers.", annotations: READ_ONLY, inputSchema: {} },
+    () => run(() => client.catalog.listCategories()),
+  );
+
+  server.registerTool(
+    "list_transactions",
+    {
+      title: "Daftar Transaksi",
+      description: "Riwayat transaksi (terbaru dulu), termasuk yang dibuat lewat order. Dipakai untuk mencari transaction_id.",
+      annotations: READ_ONLY,
+      inputSchema: {
+        status: z
+          .enum(["created", "processing", "success", "failed", "rejected", "pending_verification", "reversed"])
+          .optional()
+          .describe("Saring menurut status."),
+        reference: z.string().min(1).max(128).optional().describe("Referensi pada transaksi yang dibuat dengan reference."),
+        from: z.string().min(10).max(10).optional().describe("Tanggal awal YYYY-MM-DD (WIB)."),
+        to: z.string().min(10).max(10).optional().describe("Tanggal akhir YYYY-MM-DD (WIB)."),
+        ...paging,
+      },
+    },
+    (args) => run(() => client.transactions.list(defined({ ...args, limit: args.limit ?? DEFAULT_LIMIT }))),
+  );
+
+  server.registerTool(
+    "get_transaction",
+    {
+      title: "Detail Transaksi",
+      description: "Status, SN atau token, dan alasan gagal satu transaksi.",
+      annotations: READ_ONLY,
+      inputSchema: { transaction_id: z.string().min(1).max(64).describe("ID transaksi (txn_...).") },
+    },
+    ({ transaction_id }) => run(() => client.transactions.get(transaction_id)),
+  );
+
+  server.registerTool(
+    "list_balance_movements",
+    { title: "Mutasi Saldo", description: "Mutasi saldo terbaru: top-up, pembelian, dan pengembalian dana.", annotations: READ_ONLY, inputSchema: paging },
+    (args) => run(() => client.balance.listMovements(defined({ ...args, limit: args.limit ?? DEFAULT_LIMIT }))),
+  );
+
+  server.registerTool(
+    "create_complaint",
+    {
+      title: "Ajukan Komplain Transaksi",
+      description:
+        "Komplain atas transaksi yang bermasalah, satu alasan untuk 1-100 transaksi. not_received, invalid_serial, wrong_product, other: transaksi success. cancel_request: transaksi yang masih diproses terlalu lama. Ajukan hanya berdasarkan keluhan nyata. Memerlukan TRANSPPOB_MCP_ALLOW_COMPLAINT=true.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        transaction_ids: z.array(z.string().min(1).max(64)).min(1).max(100).describe("ID transaksi (txn_...)."),
+        reason: z.enum(["not_received", "invalid_serial", "wrong_product", "cancel_request", "other"]).describe("Alasan komplain."),
+        note: z.string().max(500).optional().describe("Catatan; wajib bila reason=other."),
+      },
+    },
+    async (args) => {
+      const blocked = complaintGate();
+      if (blocked) return blocked;
+      return run(() =>
+        client.complaints.create({ transaction_ids: args.transaction_ids, reason: args.reason, ...defined({ note: args.note }) }),
+      );
+    },
+  );
+
+  server.registerTool(
+    "list_complaints",
+    {
+      title: "Daftar Komplain",
+      description: "Status komplain dan hasilnya.",
+      annotations: READ_ONLY,
+      inputSchema: {
+        status: z.enum(["open", "received", "in_progress", "refunded", "delivered", "closed"]).optional().describe("Saring status."),
+        transaction_id: z.string().min(1).max(64).optional().describe("Komplain untuk satu transaksi."),
+        ...paging,
+      },
+    },
+    (args) => run(() => client.complaints.list(defined({ ...args, limit: args.limit ?? DEFAULT_LIMIT }))),
+  );
+
+  server.registerTool(
+    "confirm_complaint_delivered",
+    {
+      title: "Tandai Produk Sudah Diterima",
+      description: "Menutup komplain karena produk ternyata sudah diterima pelanggan. Memerlukan TRANSPPOB_MCP_ALLOW_COMPLAINT=true.",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      inputSchema: { complaint_id: z.string().min(1).max(64).describe("ID komplain (cmp_...).") },
+    },
+    async ({ complaint_id }) => {
+      const blocked = complaintGate();
+      if (blocked) return blocked;
+      return run(() => client.complaints.confirmDelivered(complaint_id));
     },
   );
 

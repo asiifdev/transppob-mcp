@@ -2,7 +2,7 @@
 import { createServer } from "node:http";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { loadConfigFromEnv, McpConfigError } from "./config.js";
+import { isTrustedHttpRequest, loadConfigFromEnv, McpConfigError } from "./config.js";
 import { createTransPPOBMcpServer } from "./server.js";
 
 async function runStdio(config: ReturnType<typeof loadConfigFromEnv>): Promise<void> {
@@ -25,6 +25,12 @@ async function runHttp(config: ReturnType<typeof loadConfigFromEnv>): Promise<vo
       return;
     }
 
+    if (!isTrustedHttpRequest(config.httpHost, req.headers)) {
+      res.writeHead(403, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "forbidden_origin" }));
+      return;
+    }
+
     const server = createTransPPOBMcpServer({ config });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -42,7 +48,7 @@ async function runHttp(config: ReturnType<typeof loadConfigFromEnv>): Promise<vo
     httpServer.listen(config.httpPort, config.httpHost, () => resolve());
   });
   console.error(
-    `transppob-mcp Streamable HTTP aktif di http://${config.httpHost}:${config.httpPort}/mcp (allowPurchase=${config.allowPurchase}, maxOrderIdr=${config.maxOrderIdr})`,
+    `transppob-mcp Streamable HTTP aktif di http://${config.httpHost}:${config.httpPort}/mcp (allowPurchase=${config.allowPurchase}, allowComplaint=${config.allowComplaint}, maxOrderIdr=${config.maxOrderIdr})`,
   );
 }
 
@@ -58,6 +64,9 @@ async function main(): Promise<void> {
     throw err;
   }
 
+  if (config.transport === "http" && !["127.0.0.1", "localhost", "::1"].includes(config.httpHost)) {
+    console.error("[transppob-mcp] PERINGATAN: mode HTTP tidak berautentikasi; siapa pun yang menjangkau alamat ini memakai kunci API Anda.");
+  }
   if (config.transport === "http") {
     await runHttp(config);
   } else {

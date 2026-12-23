@@ -11,7 +11,15 @@
 
 # @transppob/mcp
 
-Server **Model Context Protocol (MCP)** resmi untuk TransPPOB API. Memungkinkan agen AI (Claude Desktop, Cursor, OpenAI Agents, dsb.) menelusuri katalog 13.000+ produk digital, mengecek saldo merchant, memvalidasi ID pelanggan/game/e-wallet (`/v1/checks`), dan — jika diizinkan secara eksplisit dengan batas anggaran — mengeksekusi transaksi.
+**Biarkan AI agent Anda bertransaksi produk digital.** Server [Model Context Protocol](https://modelcontextprotocol.io) resmi TransPPOB: dari Claude, Cursor, atau agen buatan sendiri, cari pulsa, paket data, token PLN, saldo e-wallet, dan top-up game; cek identitas pelanggan; pesan; pantau; dan ajukan komplain.
+
+*Official MCP server for TransPPOB, an Indonesian digital products and bill payment (PPOB) API. Read-only by default.*
+
+- "Carikan paket data 30 hari di bawah Rp 100.000."
+- "Cek dulu nama pemilik nomor e-wallet ini."
+- "Transaksi mana yang masih tertunda?"
+
+Panduan lengkap: https://transppob.asia/ai-agent/ · Akun sandbox gratis: https://transppob.asia/daftar/
 
 ## Instalasi & Menjalankan (stdio)
 
@@ -30,6 +38,12 @@ TRANSPPOB_API_KEY="sk_test_..." node dist/cli.js
 ```
 
 Secara bawaan server berjalan dalam **mode baca-saja** (`TRANSPPOB_MCP_ALLOW_PURCHASE=false`).
+
+### Claude Code
+
+```bash
+claude mcp add transppob --env TRANSPPOB_API_KEY=sk_test_... -- npx -y @transppob/mcp
+```
 
 ### Contoh Konfigurasi Claude Desktop / Cursor
 
@@ -57,6 +71,7 @@ Secara bawaan server berjalan dalam **mode baca-saja** (`TRANSPPOB_MCP_ALLOW_PUR
 | `TRANSPPOB_BASE_URL` | Tidak | Default SDK (`https://api.transppob.asia/v1`) | Override base URL API bila diperlukan (mis. staging/sandbox khusus). |
 | `TRANSPPOB_TIMEOUT_MS` | Tidak | `30000` | Timeout HTTP SDK dalam milidetik. |
 | `TRANSPPOB_MCP_ALLOW_PURCHASE` | Tidak | `false` | Set `"true"` untuk mengizinkan `create_order` & `confirm_postpaid_order`. |
+| `TRANSPPOB_MCP_ALLOW_COMPLAINT` | Tidak | `false` | Set `"true"` untuk mengizinkan `create_complaint` & `confirm_complaint_delivered`. |
 | `TRANSPPOB_MCP_MAX_ORDER_IDR` | Ya jika beli aktif | `0` | Batas maksimal nominal transaksi (IDR). Jika `<= 0`, pembelian ditolak (fail-closed). |
 | `TRANSPPOB_MCP_TRANSPORT` | Tidak | `stdio` | `"stdio"` atau `"http"` (Streamable HTTP di `/mcp`). |
 | `TRANSPPOB_MCP_HOST` | Tidak | `127.0.0.1` | Host bind untuk mode HTTP. |
@@ -71,3 +86,16 @@ Secara bawaan server berjalan dalam **mode baca-saja** (`TRANSPPOB_MCP_ALLOW_PUR
 5. `create_order` — Buat transaksi prabayar atau inquiry pascabayar (terjaga guard pembelian & batas IDR).
 6. `confirm_postpaid_order` — Konfirmasi pembayaran tagihan pascabayar `need_action` setelah verifikasi nominal <= batas IDR.
 7. `get_order_status` — Pantau status order, nomor seri/SN, atau rincian error.
+8. `list_categories` — Daftar kategori produk.
+9. `list_transactions` — Riwayat transaksi (mencari `transaction_id`).
+10. `get_transaction` — Detail satu transaksi.
+11. `list_balance_movements` — Mutasi saldo.
+12. `create_complaint` — Ajukan komplain (satu alasan, 1-100 transaksi). Butuh `TRANSPPOB_MCP_ALLOW_COMPLAINT=true`.
+13. `list_complaints` — Status komplain.
+14. `confirm_complaint_delivered` — Tandai produk sudah diterima. Butuh `TRANSPPOB_MCP_ALLOW_COMPLAINT=true`.
+
+Ajukan komplain pada hari transaksi yang sama (sampai 23.59 WIB). Kunci API perlu izin `transactions:write` untuk mengajukan.
+
+## Mode HTTP
+
+Mode HTTP **tidak berautentikasi**: siapa pun yang menjangkau alamatnya memakai kunci API Anda. Biarkan di `127.0.0.1` (permintaan dengan `Host`/`Origin` asing ditolak), atau taruh di belakang proxy berautentikasi.

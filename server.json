@@ -1,0 +1,48 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.asiifdev/transppob-mcp",
+  "description": "PPOB and digital products for AI agents: search, verify, order, track and dispute (Indonesia).",
+  "repository": {
+    "url": "https://github.com/asiifdev/transppob-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://transppob.asia/ai-agent/",
+  "version": "0.2.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@transppob/mcp",
+      "version": "0.2.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "TRANSPPOB_API_KEY",
+          "description": "Merchant API key; sk_test_ for sandbox",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "TRANSPPOB_MCP_ALLOW_PURCHASE",
+          "description": "Set true to allow orders (off by default)",
+          "isRequired": false,
+          "format": "boolean"
+        },
+        {
+          "name": "TRANSPPOB_MCP_MAX_ORDER_IDR",
+          "description": "Maximum amount per order in rupiah",
+          "isRequired": false,
+          "format": "number"
+        },
+        {
+          "name": "TRANSPPOB_MCP_ALLOW_COMPLAINT",
+          "description": "Set true to allow filing complaints (off by default)",
+          "isRequired": false,
+          "format": "boolean"
+        }
+      ]
+    }
+  ]
+}

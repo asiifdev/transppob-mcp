@@ -5,6 +5,8 @@ export type McpServerConfig = {
   baseUrl?: string;
   timeoutMs?: number;
   allowPurchase: boolean;
+  /** Izinkan agen mengajukan dan mengonfirmasi komplain (tidak memindahkan uang, tetapi diteruskan ke tim). */
+  allowComplaint: boolean;
   maxOrderIdr: number;
   transport: TransportMode;
   httpHost: string;
@@ -18,13 +20,13 @@ export class McpConfigError extends Error {
   }
 }
 
-function parseBoolEnv(raw: string | undefined): boolean {
+function parseBoolEnv(raw: string | undefined, name: string): boolean {
   if (!raw) return false;
   const normalized = raw.trim().toLowerCase();
   if (normalized === "true" || normalized === "1") return true;
   if (normalized === "false" || normalized === "0" || normalized === "") return false;
   throw new McpConfigError(
-    `Nilai boolean tidak valid pada TRANSPPOB_MCP_ALLOW_PURCHASE: "${raw}" (gunakan "true" atau "false").`,
+    `Nilai boolean tidak valid pada ${name}: "${raw}" (gunakan "true" atau "false").`,
   );
 }
 
@@ -58,7 +60,8 @@ export function loadConfigFromEnv(env: Record<string, string | undefined> = proc
     throw new McpConfigError("TRANSPPOB_TIMEOUT_MS harus lebih dari 0.");
   }
 
-  const allowPurchase = parseBoolEnv(env.TRANSPPOB_MCP_ALLOW_PURCHASE);
+  const allowPurchase = parseBoolEnv(env.TRANSPPOB_MCP_ALLOW_PURCHASE, "TRANSPPOB_MCP_ALLOW_PURCHASE");
+  const allowComplaint = parseBoolEnv(env.TRANSPPOB_MCP_ALLOW_COMPLAINT, "TRANSPPOB_MCP_ALLOW_COMPLAINT");
   const maxOrderIdr = parseNonNegativeIntEnv(
     env.TRANSPPOB_MCP_MAX_ORDER_IDR,
     "TRANSPPOB_MCP_MAX_ORDER_IDR",
@@ -91,9 +94,29 @@ export function loadConfigFromEnv(env: Record<string, string | undefined> = proc
     baseUrl,
     timeoutMs,
     allowPurchase,
+    allowComplaint,
     maxOrderIdr,
     transport,
     httpHost,
     httpPort,
   };
+}
+
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+/**
+ * Mode HTTP tidak berautentikasi dan memegang kunci API merchant. Saat hanya melayani mesin sendiri, tolak Host dan
+ * Origin asing supaya halaman web tidak bisa menjangkaunya lewat DNS rebinding.
+ */
+export function isTrustedHttpRequest(bindHost: string, headers: { host?: string; origin?: string }): boolean {
+  if (!LOOPBACK.has(bindHost)) return true; // dibuka ke jaringan dengan sengaja: pembatasan ada di depannya
+  const hostname = (value: string): string => {
+    try {
+      return new URL(value).hostname;
+    } catch {
+      return "";
+    }
+  };
+  if (!headers.host || !LOOPBACK.has(hostname(`http://${headers.host}`))) return false;
+  return headers.origin === undefined || LOOPBACK.has(hostname(headers.origin));
 }
