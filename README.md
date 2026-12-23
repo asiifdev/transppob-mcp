@@ -57,6 +57,7 @@ claude mcp add transppob --env TRANSPPOB_API_KEY=sk_test_... -- npx -y @transppo
         "TRANSPPOB_API_KEY": "sk_test_...",
         "TRANSPPOB_MCP_ALLOW_PURCHASE": "false",
         "TRANSPPOB_MCP_ALLOW_TOPUP": "false",
+        "TRANSPPOB_MCP_ALLOW_CHECK": "false",
         "TRANSPPOB_MCP_MAX_ORDER_IDR": "0"
       }
     }
@@ -74,6 +75,7 @@ claude mcp add transppob --env TRANSPPOB_API_KEY=sk_test_... -- npx -y @transppo
 | `TRANSPPOB_MCP_ALLOW_PURCHASE` | Tidak | `false` | Set `"true"` untuk mengizinkan `create_order` & `confirm_postpaid_order`. |
 | `TRANSPPOB_MCP_ALLOW_COMPLAINT` | Tidak | `false` | Set `"true"` untuk mengizinkan `create_complaint` & `confirm_complaint_delivered`. |
 | `TRANSPPOB_MCP_ALLOW_TOPUP` | Tidak | `false` | Set `"true"` untuk mengizinkan `create_topup` & `report_topup_payment`. Kunci API perlu izin `balance:write`. |
+| `TRANSPPOB_MCP_ALLOW_CHECK` | Tidak | `false` | Set `"true"` untuk mengizinkan `check_identity`. Di produksi cek yang berhasil ditagih dari saldo. Kunci API perlu izin `checks:write`. |
 | `TRANSPPOB_MCP_MAX_ORDER_IDR` | Ya jika beli aktif | `0` | Batas maksimal nominal transaksi (IDR). Jika `<= 0`, pembelian ditolak (fail-closed). |
 | `TRANSPPOB_MCP_TRANSPORT` | Tidak | `stdio` | `"stdio"` atau `"http"` (Streamable HTTP di `/mcp`). |
 | `TRANSPPOB_MCP_HOST` | Tidak | `127.0.0.1` | Host bind untuk mode HTTP. |
@@ -84,7 +86,7 @@ claude mcp add transppob --env TRANSPPOB_API_KEY=sk_test_... -- npx -y @transppo
 1. `search_offers` — Cari produk yang bisa dipesan berdasarkan kata kunci, kategori, dan brand; hasilnya memuat `code` untuk `create_order`.
 2. `get_offer` — Harga, ketersediaan, dan input yang dibutuhkan satu produk berdasarkan `code`.
 3. `check_balance` — Cek saldo dompet akun merchant pada environment API key aktif.
-4. `check_identity` — Validasi nomor pelanggan / ID game / rekening e-wallet / meter PLN (`/v1/checks`).
+4. `check_identity` — Validasi ID game / akun e-wallet / pelanggan PLN / tagihan (`/v1/checks`). Ditagih di produksi, butuh `TRANSPPOB_MCP_ALLOW_CHECK=true`.
 5. `create_order` — Buat transaksi prabayar atau inquiry pascabayar (terjaga guard pembelian & batas IDR).
 6. `confirm_postpaid_order` — Konfirmasi pembayaran tagihan pascabayar `need_action` setelah verifikasi nominal <= batas IDR.
 7. `get_order_status` — Pantau status order, nomor seri/SN, atau rincian error.

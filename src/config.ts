@@ -9,6 +9,7 @@ export type McpServerConfig = {
   allowComplaint: boolean;
   /** Izinkan agen membuat tagihan top-up saldo dan melapor sudah bayar. Uangnya tetap dibayar merchant sendiri. */
   allowTopup: boolean;
+  allowCheck: boolean;
   maxOrderIdr: number;
   transport: TransportMode;
   httpHost: string;
@@ -65,6 +66,7 @@ export function loadConfigFromEnv(env: Record<string, string | undefined> = proc
   const allowPurchase = parseBoolEnv(env.TRANSPPOB_MCP_ALLOW_PURCHASE, "TRANSPPOB_MCP_ALLOW_PURCHASE");
   const allowComplaint = parseBoolEnv(env.TRANSPPOB_MCP_ALLOW_COMPLAINT, "TRANSPPOB_MCP_ALLOW_COMPLAINT");
   const allowTopup = parseBoolEnv(env.TRANSPPOB_MCP_ALLOW_TOPUP, "TRANSPPOB_MCP_ALLOW_TOPUP");
+  const allowCheck = parseBoolEnv(env.TRANSPPOB_MCP_ALLOW_CHECK, "TRANSPPOB_MCP_ALLOW_CHECK");
   const maxOrderIdr = parseNonNegativeIntEnv(
     env.TRANSPPOB_MCP_MAX_ORDER_IDR,
     "TRANSPPOB_MCP_MAX_ORDER_IDR",
@@ -99,6 +101,7 @@ export function loadConfigFromEnv(env: Record<string, string | undefined> = proc
     allowPurchase,
     allowComplaint,
     allowTopup,
+    allowCheck,
     maxOrderIdr,
     transport,
     httpHost,

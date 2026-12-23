@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { McpServerConfig } from "./config.js";
 
 export type TransPPOBMcpOptions = {
-  config: Pick<McpServerConfig, "apiKey" | "baseUrl" | "timeoutMs" | "allowPurchase" | "maxOrderIdr"> & { allowComplaint?: boolean; allowTopup?: boolean };
+  config: Pick<McpServerConfig, "apiKey" | "baseUrl" | "timeoutMs" | "allowPurchase" | "maxOrderIdr"> & { allowComplaint?: boolean; allowTopup?: boolean; allowCheck?: boolean };
   client?: TransPPOBClient;
 };
 
@@ -99,7 +99,7 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
     });
 
-  const server = new McpServer({ name: "transppob", version: "0.3.1" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "transppob", version: "0.4.0" }, { instructions: INSTRUCTIONS });
 
   const run = async (call: () => Promise<unknown>): Promise<ToolTextResult> => {
     try {
@@ -194,12 +194,9 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
     {
       title: "Validasi Identitas Pelanggan (/v1/checks)",
       description:
-        "Memverifikasi nomor pelanggan, ID akun game, e-wallet, atau meter PLN sebelum membuat transaksi pembelian.",
-      annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+        "Memverifikasi ID akun game, e-wallet, pelanggan PLN, atau tagihan (bukan pulsa/paket data). Di produksi cek yang berhasil ditagih dari saldo. Memerlukan TRANSPPOB_MCP_ALLOW_CHECK=true.",
+      // Bukan alat baca: di produksi cek yang berhasil memotong saldo.
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         product_code: z.string().min(1).max(120).describe("Kode produk pengecekan atau target validasi."),
         customer_no: z.string().min(1).max(120).describe("Nomor tujuan / ID pelanggan."),
@@ -212,6 +209,9 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       },
     },
     async (args) => {
+      if (!config.allowCheck) {
+        return rejectGuard("check_disabled", "Cek identitas lewat MCP belum diizinkan (cek yang berhasil ditagih). Set TRANSPPOB_MCP_ALLOW_CHECK=true untuk mengaktifkan.");
+      }
       try {
         const result = await client.checks.create(
           {

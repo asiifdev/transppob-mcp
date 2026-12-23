@@ -15,7 +15,7 @@ function makeJsonResponse(status: number, body: unknown): Response {
 
 async function connectPair(
   fetchImpl: typeof fetch,
-  overrides: { allowPurchase?: boolean; maxOrderIdr?: number; allowComplaint?: boolean; allowTopup?: boolean } = {},
+  overrides: { allowPurchase?: boolean; maxOrderIdr?: number; allowComplaint?: boolean; allowTopup?: boolean; allowCheck?: boolean } = {},
 ) {
   const sdkClient = new TransPPOBClient("tpb_test_secret_12345", {
     baseUrl: "https://sandbox-api.transppob.asia/v1",
@@ -29,6 +29,7 @@ async function connectPair(
       maxOrderIdr: overrides.maxOrderIdr ?? 0,
       allowComplaint: overrides.allowComplaint ?? false,
       allowTopup: overrides.allowTopup ?? false,
+      allowCheck: overrides.allowCheck ?? false,
     },
     client: sdkClient,
   });
@@ -117,7 +118,7 @@ describe("@transppob/mcp tools", () => {
       return makeJsonResponse(404, { error: { message: "unexpected url: " + u } });
     });
 
-    const { client, clientTransport, serverTransport } = await connectPair(fetchMock);
+    const { client, clientTransport, serverTransport } = await connectPair(fetchMock, { allowCheck: true });
     const list = await client.listTools();
     expect(list.tools.map((t) => t.name).sort()).toEqual([
       "check_balance",
@@ -577,5 +578,34 @@ describe("nomor versi", () => {
     expect(client.getServerVersion()?.version).toBe(version);
     expect(listing.version).toBe(version);
     expect(listing.packages.map((p) => p.version)).toEqual([version]);
+  });
+});
+
+describe("cek identitas lewat MCP", () => {
+  const args = { product_code: "cek.dana", customer_no: "081234567230" };
+
+  it("ditolak tanpa izin, tanpa panggilan HTTP, karena cek ditagih (negatif)", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const { client } = await connectPair(fetchMock);
+    const res = await client.callTool({ name: "check_identity", arguments: args });
+    expect(res.isError).toBe(true);
+    expect(parseToolJson(res).code).toBe("check_disabled");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("berjalan setelah diizinkan dan tidak ditandai baca-saja", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => makeJsonResponse(200, { data: { id: "chk_1", status: "success" } }));
+    const { client } = await connectPair(fetchMock, { allowCheck: true });
+    const res = await client.callTool({ name: "check_identity", arguments: args });
+    expect(res.isError).toBeFalsy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const tool = (await client.listTools()).tools.find((t) => t.name === "check_identity");
+    expect(tool?.annotations?.readOnlyHint).toBe(false);
+  });
+
+  it("izin dibaca dari environment dan mati secara bawaan", () => {
+    expect(loadConfigFromEnv({ TRANSPPOB_API_KEY: "k" }).allowCheck).toBe(false);
+    expect(loadConfigFromEnv({ TRANSPPOB_API_KEY: "k", TRANSPPOB_MCP_ALLOW_CHECK: "true" }).allowCheck).toBe(true);
+    expect(() => loadConfigFromEnv({ TRANSPPOB_API_KEY: "k", TRANSPPOB_MCP_ALLOW_CHECK: "ya" })).toThrow(McpConfigError);
   });
 });
