@@ -108,7 +108,7 @@ Tidak ada saringan lain di luar yang tercantum. Status "masih tertunda" di riway
 | `confirm_postpaid_order` | `order_id` |
 | `get_order_status` | `order_id` (bukan `reference`) |
 | `list_categories` | tanpa parameter |
-| `list_transactions` | `status` (`created`, `processing`, `success`, `failed`, `rejected`, `pending_verification`, `reversed`), `reference`, `from` dan `to` (YYYY-MM-DD, WIB), `cursor`, `limit` |
+| `list_transactions` | `status` (`created`, `processing`, `success`, `failed`, `rejected`, `pending_verification`, `reversed`), `reference`, `from` dan `to` (YYYY-MM-DD, WIB; `to` termasuk seharian), `cursor`, `limit` |
 | `get_transaction` | `transaction_id` |
 | `list_balance_movements` | `cursor`, `limit` (tanpa saringan tanggal) |
 | `create_complaint` | `transaction_ids`, `reason` (`not_received`, `invalid_serial`, `wrong_product`, `cancel_request`, `other`), `note` |

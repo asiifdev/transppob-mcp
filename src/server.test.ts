@@ -392,6 +392,27 @@ describe("komplain dan transaksi lewat MCP", () => {
   });
 });
 
+describe("rentang tanggal list_transactions", () => {
+  it("mengubah tanggal WIB ke RFC 3339, dengan `to` mencakup seharian (positif)", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => makeJsonResponse(200, { data: [] }));
+    const { client } = await connectPair(fetchMock);
+    await client.callTool({ name: "list_transactions", arguments: { from: "2026-12-31", to: "2026-12-31" } });
+    const query = new URL(String(fetchMock.mock.calls[0]![0])).searchParams;
+    expect(query.get("from")).toBe("2026-12-31T00:00:00+07:00");
+    expect(query.get("to")).toBe("2027-01-01T00:00:00+07:00");
+  });
+
+  it("menolak tanggal yang tidak ada atau salah bentuk sebelum memanggil API (negatif)", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => makeJsonResponse(200, { data: [] }));
+    const { client } = await connectPair(fetchMock);
+    for (const from of ["2026-02-30", "31-12-2026", "2026-13-01"]) {
+      const result = await client.callTool({ name: "list_transactions", arguments: { from } });
+      expect(result.isError).toBe(true);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("mode HTTP lokal", () => {
   it("menerima Host lokal dan menolak Host/Origin asing (DNS rebinding)", () => {
     expect(isTrustedHttpRequest("127.0.0.1", { host: "127.0.0.1:8787" })).toBe(true);

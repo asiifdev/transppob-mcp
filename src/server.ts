@@ -78,6 +78,17 @@ function rejectGuard(code: string, message: string): ToolTextResult {
   };
 }
 
+// Agen memberi tanggal WIB; API menerima RFC 3339 dan menganggap `to` eksklusif.
+const WIB_DATE = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((d) => !Number.isNaN(Date.parse(d)) && new Date(d).toISOString().startsWith(d), "tanggal tidak ada");
+
+function startOfWibDay(date: string, addDays = 0): string {
+  const day = new Date(Date.parse(date) + addDays * 86_400_000).toISOString().slice(0, 10);
+  return `${day}T00:00:00+07:00`;
+}
+
 export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServer {
   const { config } = options;
   const client =
@@ -87,7 +98,7 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
     });
 
-  const server = new McpServer({ name: "transppob", version: "0.2.1" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "transppob", version: "0.2.2" }, { instructions: INSTRUCTIONS });
 
   const run = async (call: () => Promise<unknown>): Promise<ToolTextResult> => {
     try {
@@ -418,12 +429,17 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
           .optional()
           .describe("Saring menurut status."),
         reference: z.string().min(1).max(128).optional().describe("Referensi pada transaksi yang dibuat dengan reference."),
-        from: z.string().min(10).max(10).optional().describe("Tanggal awal YYYY-MM-DD (WIB)."),
-        to: z.string().min(10).max(10).optional().describe("Tanggal akhir YYYY-MM-DD (WIB)."),
+        from: WIB_DATE.optional().describe("Tanggal awal YYYY-MM-DD (WIB)."),
+        to: WIB_DATE.optional().describe("Tanggal akhir YYYY-MM-DD (WIB), termasuk seharian penuh."),
         ...paging,
       },
     },
-    (args) => run(() => client.transactions.list(defined({ ...args, limit: args.limit ?? DEFAULT_LIMIT }))),
+    ({ from, to, ...args }) =>
+      run(() =>
+        client.transactions.list(
+          defined({ ...args, from: from && startOfWibDay(from), to: to && startOfWibDay(to, 1), limit: args.limit ?? DEFAULT_LIMIT }),
+        ),
+      ),
   );
 
   server.registerTool(
