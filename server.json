@@ -7,12 +7,12 @@
     "source": "github"
   },
   "websiteUrl": "https://transppob.asia/ai-agent/",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@transppob/mcp",
-      "version": "0.2.2",
+      "version": "0.3.0",
       "transport": {
         "type": "stdio"
       },
@@ -39,6 +39,12 @@
         {
           "name": "TRANSPPOB_MCP_ALLOW_COMPLAINT",
           "description": "Set true to allow filing complaints (off by default)",
+          "isRequired": false,
+          "format": "boolean"
+        },
+        {
+          "name": "TRANSPPOB_MCP_ALLOW_TOPUP",
+          "description": "Set true to allow creating top-up bills (off by default)",
           "isRequired": false,
           "format": "boolean"
         }

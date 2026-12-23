@@ -15,7 +15,7 @@ function makeJsonResponse(status: number, body: unknown): Response {
 
 async function connectPair(
   fetchImpl: typeof fetch,
-  overrides: { allowPurchase?: boolean; maxOrderIdr?: number; allowComplaint?: boolean } = {},
+  overrides: { allowPurchase?: boolean; maxOrderIdr?: number; allowComplaint?: boolean; allowTopup?: boolean } = {},
 ) {
   const sdkClient = new TransPPOBClient("tpb_test_secret_12345", {
     baseUrl: "https://sandbox-api.transppob.asia/v1",
@@ -28,6 +28,7 @@ async function connectPair(
       allowPurchase: overrides.allowPurchase ?? false,
       maxOrderIdr: overrides.maxOrderIdr ?? 0,
       allowComplaint: overrides.allowComplaint ?? false,
+      allowTopup: overrides.allowTopup ?? false,
     },
     client: sdkClient,
   });
@@ -70,7 +71,7 @@ describe("loadConfigFromEnv", () => {
 });
 
 describe("@transppob/mcp tools", () => {
-  it("mendaftarkan seluruh 14 tool dan melayani operasi baca-saja", async () => {
+  it("mendaftarkan seluruh 18 tool dan melayani operasi baca-saja", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (url) => {
       const u = String(url);
       if (u.includes("/v1/offers?")) {
@@ -125,13 +126,17 @@ describe("@transppob/mcp tools", () => {
       "confirm_postpaid_order",
       "create_complaint",
       "create_order",
+      "create_topup",
       "get_offer",
       "get_order_status",
+      "get_topup",
       "get_transaction",
       "list_balance_movements",
       "list_categories",
       "list_complaints",
+      "list_topups",
       "list_transactions",
+      "report_topup_payment",
       "search_offers",
     ]);
 
@@ -410,6 +415,68 @@ describe("rentang tanggal list_transactions", () => {
       expect(result.isError).toBe(true);
     }
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("top-up saldo lewat MCP", () => {
+  const topup = () => makeJsonResponse(201, { data: { id: "top_1", status: "pending" } });
+  const call = async (name: string, args: Record<string, unknown>, allowTopup: boolean) => {
+    const fetchMock = vi.fn<typeof fetch>(async () => topup());
+    const { client } = await connectPair(fetchMock, { allowTopup });
+    const result = await client.callTool({ name, arguments: args });
+    return { result, fetchMock };
+  };
+
+  it("membuat dan melaporkan top-up ditolak tanpa izin, tanpa panggilan HTTP (negatif)", async () => {
+    for (const [name, args] of [
+      ["create_topup", { reference: "isi-1", amount: 50_000, method: "qris_dynamic" }],
+      ["report_topup_payment", { topup_id: "top_1" }],
+    ] as const) {
+      const { result, fetchMock } = await call(name, args, false);
+      expect(result.isError).toBe(true);
+      expect(parseToolJson(result).code).toBe("topup_disabled");
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it("membuat top-up dengan reference sebagai Idempotency-Key, lalu melapor sudah bayar (positif)", async () => {
+    const made = await call("create_topup", { reference: "isi-1", amount: 50_000, method: "bank_transfer", bank: "bca" }, true);
+    expect(made.result.isError).toBeFalsy();
+    const [url, init] = made.fetchMock.mock.calls[0]!;
+    expect(String(url)).toMatch(/\/v1\/topups$/);
+    expect(new Headers(init!.headers).get("Idempotency-Key")).toBe("isi-1");
+    expect(JSON.parse(String(init!.body))).toEqual({ amount: 50_000, method: "bank_transfer", bank: "bca" });
+    const reported = await call("report_topup_payment", { topup_id: "top_1" }, true);
+    expect(String(reported.fetchMock.mock.calls[0]![0])).toMatch(/\/v1\/topups\/top_1\/payment-report$/);
+  });
+
+  it("menolak permintaan yang salah sebelum memanggil API (negatif)", async () => {
+    for (const args of [
+      { reference: "isi-2", amount: 50_000, method: "bank_transfer" },
+      { reference: "isi-2", amount: 50_000, method: "qris_dynamic", bank: "bca" },
+      { reference: "isi-2", amount: 5_000, method: "qris_dynamic" },
+      { reference: "abc", amount: 50_000, method: "qris_dynamic" },
+      { reference: "isi dua é", amount: 50_000, method: "qris_dynamic" },
+      { amount: 50_000, method: "qris_dynamic" },
+    ]) {
+      const { result, fetchMock } = await call("create_topup", args, true);
+      expect(result.isError).toBe(true);
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it("membaca daftar dan status top-up tanpa izin khusus (positif)", async () => {
+    const list = await call("list_topups", { status: "pending" }, false);
+    const query = new URL(String(list.fetchMock.mock.calls[0]![0])).searchParams;
+    expect([query.get("status"), query.get("limit")]).toEqual(["pending", "20"]);
+    const one = await call("get_topup", { topup_id: "top_1" }, false);
+    expect(String(one.fetchMock.mock.calls[0]![0])).toMatch(/\/v1\/topups\/top_1$/);
+  });
+
+  it("izin top-up dari env tertutup secara baku dan menolak nilai asing", () => {
+    expect(loadConfigFromEnv({ TRANSPPOB_API_KEY: "k" }).allowTopup).toBe(false);
+    expect(loadConfigFromEnv({ TRANSPPOB_API_KEY: "k", TRANSPPOB_MCP_ALLOW_TOPUP: "true" }).allowTopup).toBe(true);
+    expect(() => loadConfigFromEnv({ TRANSPPOB_API_KEY: "k", TRANSPPOB_MCP_ALLOW_TOPUP: "ya" })).toThrow(McpConfigError);
   });
 });
 

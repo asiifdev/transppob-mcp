@@ -11,7 +11,7 @@
 
 # @transppob/mcp
 
-**Biarkan AI agent Anda bertransaksi produk digital.** Server [Model Context Protocol](https://modelcontextprotocol.io) resmi TransPPOB: dari Claude, Cursor, atau agen buatan sendiri, cari pulsa, paket data, token PLN, saldo e-wallet, dan top-up game; cek identitas pelanggan; pesan; pantau; dan ajukan komplain.
+**Biarkan AI agent Anda bertransaksi produk digital.** Server [Model Context Protocol](https://modelcontextprotocol.io) resmi TransPPOB: dari Claude, Cursor, atau agen buatan sendiri, cari pulsa, paket data, token PLN, saldo e-wallet, dan top-up game; cek identitas pelanggan; pesan; pantau; isi saldo; dan ajukan komplain.
 
 *Official MCP server for TransPPOB, an Indonesian digital products and bill payment (PPOB) API. Read-only by default.*
 
@@ -56,6 +56,7 @@ claude mcp add transppob --env TRANSPPOB_API_KEY=sk_test_... -- npx -y @transppo
       "env": {
         "TRANSPPOB_API_KEY": "sk_test_...",
         "TRANSPPOB_MCP_ALLOW_PURCHASE": "false",
+        "TRANSPPOB_MCP_ALLOW_TOPUP": "false",
         "TRANSPPOB_MCP_MAX_ORDER_IDR": "0"
       }
     }
@@ -72,6 +73,7 @@ claude mcp add transppob --env TRANSPPOB_API_KEY=sk_test_... -- npx -y @transppo
 | `TRANSPPOB_TIMEOUT_MS` | Tidak | `30000` | Timeout HTTP SDK dalam milidetik. |
 | `TRANSPPOB_MCP_ALLOW_PURCHASE` | Tidak | `false` | Set `"true"` untuk mengizinkan `create_order` & `confirm_postpaid_order`. |
 | `TRANSPPOB_MCP_ALLOW_COMPLAINT` | Tidak | `false` | Set `"true"` untuk mengizinkan `create_complaint` & `confirm_complaint_delivered`. |
+| `TRANSPPOB_MCP_ALLOW_TOPUP` | Tidak | `false` | Set `"true"` untuk mengizinkan `create_topup` & `report_topup_payment`. Kunci API perlu izin `balance:write`. |
 | `TRANSPPOB_MCP_MAX_ORDER_IDR` | Ya jika beli aktif | `0` | Batas maksimal nominal transaksi (IDR). Jika `<= 0`, pembelian ditolak (fail-closed). |
 | `TRANSPPOB_MCP_TRANSPORT` | Tidak | `stdio` | `"stdio"` atau `"http"` (Streamable HTTP di `/mcp`). |
 | `TRANSPPOB_MCP_HOST` | Tidak | `127.0.0.1` | Host bind untuk mode HTTP. |
@@ -93,6 +95,10 @@ claude mcp add transppob --env TRANSPPOB_API_KEY=sk_test_... -- npx -y @transppo
 12. `create_complaint` — Ajukan komplain (satu alasan, 1-100 transaksi). Butuh `TRANSPPOB_MCP_ALLOW_COMPLAINT=true`.
 13. `list_complaints` — Status komplain.
 14. `confirm_complaint_delivered` — Tandai produk sudah diterima. Butuh `TRANSPPOB_MCP_ALLOW_COMPLAINT=true`.
+15. `list_topups` — Riwayat top-up saldo.
+16. `get_topup` — Status, nominal bayar, dan rekening tujuan satu top-up.
+17. `create_topup` — Buat tagihan top-up (QRIS atau transfer bank). Butuh `TRANSPPOB_MCP_ALLOW_TOPUP=true`.
+18. `report_topup_payment` — Lapor sudah bayar. Butuh `TRANSPPOB_MCP_ALLOW_TOPUP=true`.
 
 ### Parameter tiap tool
 
@@ -114,8 +120,16 @@ Tidak ada saringan lain di luar yang tercantum. Status "masih tertunda" di riway
 | `create_complaint` | `transaction_ids`, `reason` (`not_received`, `invalid_serial`, `wrong_product`, `cancel_request`, `other`), `note` |
 | `list_complaints` | `status` (`open`, `received`, `in_progress`, `refunded`, `delivered`, `closed`), `transaction_id`, `cursor`, `limit` |
 | `confirm_complaint_delivered` | `complaint_id` |
+| `list_topups` | `status` (`pending`, `awaiting_verification`, `credited`, `expired`, `rejected`, `cancelled`), `cursor`, `limit` |
+| `get_topup` | `topup_id` |
+| `create_topup` | `reference`, `amount`, `method` (`qris_dynamic`, `bank_transfer`), `bank` (`bsi`, `bca`, `seabank`) |
+| `report_topup_payment` | `topup_id` |
 
 Ajukan komplain pada hari transaksi yang sama (sampai 23.59 WIB). Kunci API perlu izin `transactions:write` untuk mengajukan.
+
+## Top-up saldo
+
+Agen hanya membuat tagihan. Uangnya Anda bayar sendiri, dan di produksi saldo bertambah setelah pembayaran terverifikasi (sandbox langsung masuk). Transfer bank bisa dibayar dari rincian di chat. Gambar QRIS tidak tampil di chat: pindai lewat panel merchant menu Top-up.
 
 ## Mode HTTP
 

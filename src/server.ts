@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { McpServerConfig } from "./config.js";
 
 export type TransPPOBMcpOptions = {
-  config: Pick<McpServerConfig, "apiKey" | "baseUrl" | "timeoutMs" | "allowPurchase" | "maxOrderIdr"> & { allowComplaint?: boolean };
+  config: Pick<McpServerConfig, "apiKey" | "baseUrl" | "timeoutMs" | "allowPurchase" | "maxOrderIdr"> & { allowComplaint?: boolean; allowTopup?: boolean };
   client?: TransPPOBClient;
 };
 
@@ -12,7 +12,8 @@ export type TransPPOBMcpOptions = {
 const DEFAULT_LIMIT = 20;
 
 const INSTRUCTIONS = [
-  "TransPPOB: katalog, pesanan, transaksi, saldo, dan komplain produk digital.",
+  "TransPPOB: katalog, pesanan, transaksi, saldo, top-up saldo, dan komplain produk digital.",
+  "create_topup hanya membuat tagihan: merchant membayarnya sendiri, dan di produksi saldo bertambah setelah pembayaran terverifikasi (status credited). QRIS tidak bisa dipindai dari chat, arahkan ke panel merchant menu Top-up. Panggil report_topup_payment hanya bila pengguna menyatakan sudah membayar.",
   "Status pending, processing, atau pending_verification BUKAN gagal: jangan membeli ulang; cek status lagi.",
   "Untuk mengulang permintaan beli, pakai reference yang sama.",
   "Status success belum menjamin produk diterima pelanggan. Bila pelanggan mengeluh, ajukan create_complaint pada hari yang sama memakai transaction_id (ada di hasil order atau list_transactions). Jangan mengajukan komplain tanpa keluhan nyata.",
@@ -98,7 +99,7 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
     });
 
-  const server = new McpServer({ name: "transppob", version: "0.2.2" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "transppob", version: "0.3.0" }, { instructions: INSTRUCTIONS });
 
   const run = async (call: () => Promise<unknown>): Promise<ToolTextResult> => {
     try {
@@ -111,6 +112,10 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
     config.allowComplaint
       ? null
       : rejectGuard("complaint_disabled", "Komplain lewat MCP belum diizinkan. Set TRANSPPOB_MCP_ALLOW_COMPLAINT=true untuk mengaktifkan.");
+  const topupGate = (): ToolTextResult | null =>
+    config.allowTopup
+      ? null
+      : rejectGuard("topup_disabled", "Top-up lewat MCP belum diizinkan. Set TRANSPPOB_MCP_ALLOW_TOPUP=true untuk mengaktifkan.");
   // Parameter yang tidak diisi tidak ikut dikirim.
   const defined = <T extends Record<string, unknown>>(o: T): { [K in keyof T]?: Exclude<T[K], undefined> } =>
     Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== "")) as never;
@@ -509,6 +514,69 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       if (blocked) return blocked;
       return run(() => client.complaints.confirmDelivered(complaint_id));
     },
+  );
+
+  server.registerTool(
+    "list_topups",
+    {
+      title: "Riwayat Top-up",
+      description: "Daftar permintaan top-up saldo, terbaru dulu.",
+      annotations: READ_ONLY,
+      inputSchema: {
+        status: z.enum(["pending", "awaiting_verification", "credited", "expired", "rejected", "cancelled"]).optional().describe("Saring menurut status."),
+        ...paging,
+      },
+    },
+    (args) => run(() => client.topups.list(defined({ ...args, limit: args.limit ?? DEFAULT_LIMIT }))),
+  );
+
+  server.registerTool(
+    "get_topup",
+    {
+      title: "Status Top-up",
+      description: "Status, jumlah yang harus dibayar, rekening tujuan, dan batas waktu satu top-up.",
+      annotations: READ_ONLY,
+      inputSchema: { topup_id: z.string().min(1).max(64).describe("ID top-up (top_...).") },
+    },
+    ({ topup_id }) => run(() => client.topups.get(topup_id)),
+  );
+
+  server.registerTool(
+    "create_topup",
+    {
+      title: "Buat Tagihan Top-up",
+      description:
+        "Membuat tagihan isi saldo (QRIS atau transfer bank). Tidak memindahkan uang: merchant membayar sendiri sesuai amount_payable sebelum expires_at. Untuk mengulang permintaan yang sama pakai reference yang sama.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        reference: z
+          .string()
+          .regex(/^[\x21-\x7e]{4,64}$/)
+          .describe("ID permintaan milik Anda (4-64 karakter tanpa spasi). Baru untuk tiap top-up baru."),
+        amount: z.number().int().min(10_000).describe("Nominal top-up dalam rupiah, minimal 10000."),
+        method: z.enum(["qris_dynamic", "bank_transfer"]).describe("Cara bayar. Transfer bank bisa dibayar langsung dari rincian di chat."),
+        bank: z.enum(["bsi", "bca", "seabank"]).optional().describe("Wajib bila method=bank_transfer, kosongkan untuk QRIS."),
+      },
+    },
+    async ({ reference, amount, method, bank }) => {
+      const gated = topupGate();
+      if (gated) return gated;
+      if ((method === "bank_transfer") !== (bank !== undefined)) {
+        return rejectGuard("invalid_bank", "bank wajib untuk bank_transfer dan tidak dipakai untuk qris_dynamic.");
+      }
+      return run(() => client.topups.create({ amount, method, ...(bank ? { bank } : {}) }, reference));
+    },
+  );
+
+  server.registerTool(
+    "report_topup_payment",
+    {
+      title: "Lapor Sudah Bayar Top-up",
+      description: "Memberi tahu bahwa merchant sudah membayar tagihan top-up, supaya diverifikasi. Tidak menambah saldo.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: { topup_id: z.string().min(1).max(64).describe("ID top-up (top_...).") },
+    },
+    async ({ topup_id }) => topupGate() ?? run(() => client.topups.reportPayment(topup_id)),
   );
 
   return server;
