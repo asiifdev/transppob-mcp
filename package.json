@@ -1,6 +1,6 @@
 {
   "name": "@transppob/mcp",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "mcpName": "io.github.asiifdev/transppob-mcp",
   "keywords": [
     "mcp",
@@ -51,7 +51,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
-    "@transppob/sdk": "^0.1.7",
+    "@transppob/sdk": "^0.1.8",
     "qrcode": "1.5.4",
     "zod": "4.6.7"
   },

@@ -95,7 +95,7 @@ claude mcp add transppob --env TRANSPPOB_API_KEY=sk_test_... -- npx -y @transppo
 9. `list_transactions` — Riwayat transaksi (mencari `transaction_id`).
 10. `get_transaction` — Detail satu transaksi.
 11. `list_balance_movements` — Mutasi saldo.
-12. `create_complaint` — Ajukan komplain (satu alasan, 1-100 transaksi). Butuh `TRANSPPOB_MCP_ALLOW_COMPLAINT=true`.
+12. `create_complaint` — Ajukan komplain (satu alasan, 1-100 transaksi) untuk transaksi success atau yang masih diproses; `cancel_request` hanya untuk yang masih diproses. Butuh `TRANSPPOB_MCP_ALLOW_COMPLAINT=true`.
 13. `list_complaints` — Status komplain.
 14. `confirm_complaint_delivered` — Tandai produk sudah diterima. Butuh `TRANSPPOB_MCP_ALLOW_COMPLAINT=true`.
 15. `list_topups` — Riwayat top-up saldo.

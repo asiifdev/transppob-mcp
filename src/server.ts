@@ -102,7 +102,7 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
     });
 
-  const server = new McpServer({ name: "transppob", version: "0.5.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "transppob", version: "0.5.1" }, { instructions: INSTRUCTIONS });
 
   const run = async (call: () => Promise<unknown>): Promise<ToolTextResult> => {
     try {
@@ -194,7 +194,7 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       description: "Harga, ketersediaan, dan input yang dibutuhkan (input_schema) satu produk berdasarkan product_code.",
       annotations: READ_ONLY,
       inputSchema: {
-        code: z.string().min(1).max(120).describe("Kode produk (field code dari search_offers)."),
+        code: z.string().min(1).max(200).describe("Kode produk (field code dari search_offers)."),
       },
     },
     ({ code }) =>
@@ -235,12 +235,12 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       // Bukan alat baca: di produksi cek yang berhasil memotong saldo.
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
-        product_code: z.string().min(1).max(120).describe("Kode produk pengecekan atau target validasi."),
+        product_code: z.string().min(1).max(200).describe("Kode produk pengecekan atau target validasi."),
         customer_no: z.string().min(1).max(120).describe("Nomor tujuan / ID pelanggan."),
         extra_inputs: z
           .record(z.string(), z.unknown())
           .optional()
-          .describe("Input tambahan opsional seperti server_id atau zone_id."),
+          .describe("Isian tambahan dari input_schema produk (get_offer), misalnya zone_id atau server untuk game tertentu. Isian lain ditolak."),
         reference: z.string().min(1).max(128).optional().describe("Referensi idempotensi opsional."),
         idempotency_key: z.string().min(1).max(128).optional().describe("Header Idempotency-Key opsional."),
       },
@@ -282,12 +282,12 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       },
       inputSchema: {
         reference: z.string().min(1).max(128).describe("Referensi unik idempoten dari sistem pemanggil."),
-        product_code: z.string().min(1).max(120).describe("Kode produk yang akan dibeli."),
-        customer_no: z.string().min(1).max(120).describe("Nomor tujuan atau ID akun pelanggan."),
+        product_code: z.string().min(1).max(200).describe("Kode produk yang akan dibeli."),
+        customer_no: z.string().min(1).max(120).describe("Nomor tujuan atau ID akun pelanggan. Petunjuk dan contohnya ada di input_schema produk (get_offer)."),
         extra_inputs: z
           .record(z.string(), z.unknown())
           .optional()
-          .describe("Input tambahan opsional seperti zone_id atau server_id."),
+          .describe("Isian tambahan dari input_schema produk (get_offer), misalnya zone_id atau server untuk game tertentu. Isian lain ditolak."),
         max_price: z.number().int().positive().optional().describe("Batas harga maksimum per transaksi (IDR)."),
       },
     },
@@ -483,7 +483,7 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
     {
       title: "Ajukan Komplain Transaksi",
       description:
-        "Komplain atas transaksi yang bermasalah, satu alasan untuk 1-100 transaksi. not_received, invalid_serial, wrong_product, other: transaksi success. cancel_request: transaksi yang masih diproses terlalu lama. Ajukan hanya berdasarkan keluhan nyata. Memerlukan TRANSPPOB_MCP_ALLOW_COMPLAINT=true.",
+        "Komplain atas transaksi yang bermasalah, satu alasan untuk 1-100 transaksi. Transaksi success maupun yang masih diproses boleh dikomplain; cancel_request hanya untuk yang masih diproses. Ajukan hanya berdasarkan keluhan nyata. Memerlukan TRANSPPOB_MCP_ALLOW_COMPLAINT=true.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         transaction_ids: z.array(z.string().min(1).max(64)).min(1).max(100).describe("ID transaksi (txn_...)."),
