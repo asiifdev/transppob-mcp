@@ -212,44 +212,64 @@ describe("@transppob/mcp tools", () => {
     await Promise.all([clientTransport.close(), serverTransport.close()]);
   });
 
-  it("tidak membuat pesanan untuk produk tak tersedia atau kode tak dikenal", async () => {
-    const fetchMock = vi.fn<typeof fetch>(async (url) =>
-      String(url).endsWith("/v1/catalog/products/HABIS")
-        ? makeJsonResponse(200, { data: { code: "HABIS", payment_type: "prepaid", price: { amount: 1000, currency: "IDR" }, available: false, unavailable_reason: "out_of_stock" } })
-        : makeJsonResponse(404, { error: { code: "not_found", message: "Produk tidak ditemukan." } }),
+  it("meneruskan penolakan API apa adanya untuk produk habis atau kode tak dikenal", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (_url, init) =>
+      JSON.parse(String(init?.body)).product_code === "HABIS"
+        ? makeJsonResponse(422, { error: { code: "product_unavailable", message: "Produk sedang habis.", request_id: "r" } })
+        : makeJsonResponse(422, { error: { code: "invalid_request", message: "Permintaan tidak valid.", request_id: "r", details: [{ field: "product_code", message: "produk tidak dikenal" }] } }),
     );
     const { client, clientTransport, serverTransport } = await connectPair(fetchMock, { allowPurchase: true, maxOrderIdr: 50000 });
-
     const order = (product_code: string) => client.callTool({ name: "create_order", arguments: { reference: "mcp-" + product_code, product_code, customer_no: "123" } });
     const habis = await order("HABIS");
     expect(habis.isError).toBe(true);
-    expect(parseToolJson(habis).code).toBe("offer_unavailable");
-    expect(String(parseToolJson(habis).message)).toContain("out_of_stock");
+    expect(parseToolJson(habis)).toMatchObject({ code: "product_unavailable" });
+    expect(parseToolJson(habis)).not.toHaveProperty("hint"); // ditolak = pasti belum ada pembelian
     const asing = await order("TIDAK-ADA");
-    expect(asing.isError).toBe(true);
-    expect(parseToolJson(asing).code).toBe("not_found");
-    expect(fetchMock.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
-
+    expect(parseToolJson(asing)).toMatchObject({ code: "invalid_request", details: [{ field: "product_code" }] });
     await Promise.all([clientTransport.close(), serverTransport.close()]);
   });
 
-  it("menolak pembelian saat maxOrderIdr=0 atau harga produk melebihi anggaran", async () => {
-    const fetchMock = vi.fn<typeof fetch>(async (url) => {
-      if (String(url).endsWith("/v1/catalog/products/ML-BIG")) {
-        return makeJsonResponse(200, {
-          data: {
-            code: "ML-BIG",
-            name: "Big Bundle",
-            category: "game",
-            payment_type: "prepaid",
-            offer_type: "game",
-            brand: { slug: "ml", name: "ML" },
-            price: { amount: 250000, currency: "IDR" },
-            available: true,
-          },
-        });
-      }
-      return makeJsonResponse(500, {});
+  it("reference yang sudah punya pesanan selalu menampilkan pesanan itu, walau produknya sekarang habis", async () => {
+    const existing = { id: "ord_1", status: "success", reference: "INV-1" };
+    let changed = false;
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      if (init?.method === "GET" && String(url).endsWith("/v1/orders?reference=INV-1")) return makeJsonResponse(200, { data: [existing] });
+      if (init?.method !== "POST") return makeJsonResponse(200, { data: { code: "X", payment_type: "prepaid", available: false, price: { amount: 9e9, currency: "IDR" } } });
+      if (changed) return makeJsonResponse(409, { error: { code: "reference_reuse", message: "sudah dipakai", request_id: "r" } });
+      return new Response(JSON.stringify({ data: existing }), { status: 200, headers: { "content-type": "application/json", "Idempotent-Replayed": "true" } });
+    });
+    const { client, clientTransport, serverTransport } = await connectPair(fetchMock, { allowPurchase: true, maxOrderIdr: 50000 });
+    const buy = () => client.callTool({ name: "create_order", arguments: { reference: "INV-1", product_code: "X", customer_no: "123" } });
+
+    const again = parseToolJson(await buy());
+    expect(again).toMatchObject({ replayed: true, data: { id: "ord_1" } });
+    expect(String(again.note)).toContain("tidak ada pembelian baru");
+
+    changed = true;
+    const reuse = await buy();
+    expect(reuse.isError).toBe(true);
+    expect(parseToolJson(reuse)).toMatchObject({ code: "reference_reuse", existing_order: { id: "ord_1" } });
+
+    const status = parseToolJson(await client.callTool({ name: "get_order_status", arguments: { reference: "INV-1" } }));
+    expect(status).toMatchObject({ data: [{ id: "ord_1" }] });
+    expect((await client.callTool({ name: "get_order_status", arguments: {} })).isError).toBe(true);
+    await Promise.all([clientTransport.close(), serverTransport.close()]);
+  });
+
+  it("jawaban yang tidak sampai disebut belum diketahui, bukan gagal", async () => {
+    for (const lost of [async () => { throw new TypeError("fetch failed"); }, async () => new Response("<html>", { status: 502 })]) {
+      const { client, clientTransport, serverTransport } = await connectPair(vi.fn<typeof fetch>(lost as typeof fetch), { allowPurchase: true, maxOrderIdr: 50000 });
+      const res = await client.callTool({ name: "create_order", arguments: { reference: "INV-2", product_code: "X", customer_no: "123" } });
+      expect(res.isError).toBe(true);
+      expect(String(parseToolJson(res).hint)).toContain("Jangan memakai reference baru");
+      await Promise.all([clientTransport.close(), serverTransport.close()]);
+    }
+  });
+
+  it("menolak pembelian saat maxOrderIdr=0, dan mengirim batas anggaran sebagai max_price", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
+      expect(JSON.parse(String(init?.body)).max_price).toBe(50000);
+      return makeJsonResponse(409, { error: { code: "price_changed", message: "Harga di atas max_price.", request_id: "r" } });
     });
 
     // Kasus 1: allowPurchase true tetapi maxOrderIdr = 0 -> fail-closed tanpa HTTP call
@@ -263,16 +283,15 @@ describe("@transppob/mcp tools", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     await Promise.all([zeroBudget.clientTransport.close(), zeroBudget.serverTransport.close()]);
 
-    // Kasus 2: harga produk > maxOrderIdr -> ditolak setelah cek offer, TIDAK memanggil /v1/orders
+    // Kasus 2: harga di atas anggaran ditolak API lewat max_price; tidak ada pembelian
     const capped = await connectPair(fetchMock, { allowPurchase: true, maxOrderIdr: 50000 });
     const overRes = await capped.client.callTool({
       name: "create_order",
       arguments: { reference: "mcp-o", product_code: "ML-BIG", customer_no: "123" },
     });
     expect(overRes.isError).toBe(true);
-    expect(parseToolJson(overRes).code).toBe("budget_exceeded");
+    expect(parseToolJson(overRes).code).toBe("price_changed");
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/v1/catalog/products/ML-BIG");
     await Promise.all([capped.clientTransport.close(), capped.serverTransport.close()]);
   });
 

@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { TransPPOBClient } from "@transppob/sdk";
+import { ApiError, TransPPOBClient } from "@transppob/sdk";
 import { z } from "zod";
 import type { McpServerConfig } from "./config.js";
 import { openWithSystemViewer, payableQris, qrPng, saveQr, type OpenFile } from "./qr.js";
@@ -18,9 +18,12 @@ const INSTRUCTIONS = [
   "TransPPOB: katalog, pesanan, transaksi, saldo, top-up saldo, dan komplain produk digital.",
   "create_topup hanya membuat tagihan: merchant membayarnya sendiri, dan di produksi saldo bertambah setelah pembayaran terverifikasi (status credited). Untuk QRIS, gambarnya otomatis dibuka di layar pengguna (ulangi dengan show_topup_qr); sebutkan qr_file bila jendelanya tidak muncul. Jangan menggambar QR sendiri dengan karakter teks. Panggil report_topup_payment hanya bila pengguna menyatakan sudah membayar.",
   "Status pending, processing, atau pending_verification BUKAN gagal: jangan membeli ulang; cek status lagi.",
-  "Untuk mengulang permintaan beli, pakai reference yang sama.",
+  "Untuk mengulang permintaan beli yang jawabannya putus, kirim isian yang sama persis dengan reference yang sama. Jawaban dengan replayed=true berarti pesanan itu sudah ada dan tidak ada pembelian baru.",
   "Status success belum menjamin produk diterima pelanggan. Bila pelanggan mengeluh, ajukan create_complaint pada hari yang sama memakai transaction_id (ada di hasil order atau list_transactions). Jangan mengajukan komplain tanpa keluhan nyata.",
 ].join("\n");
+
+const REPLAYED_NOTE =
+  "Reference ini sudah pernah dipakai: ini pesanan yang sudah ada, tidak ada pembelian baru. Bila pengguna memang ingin membeli lagi, pakai reference baru.";
 
 const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
@@ -45,7 +48,7 @@ function formatSuccess(payload: unknown): ToolTextResult {
   };
 }
 
-function formatError(err: unknown, apiKey: string): ToolTextResult {
+function formatError(err: unknown, apiKey: string, extra: Record<string, unknown> = {}): ToolTextResult {
   const details: Record<string, unknown> = {
     error: true,
     message: sanitizeSecret(err instanceof Error ? err.message : String(err), apiKey),
@@ -57,7 +60,10 @@ function formatError(err: unknown, apiKey: string): ToolTextResult {
     if (typeof obj.code === "string") details.code = obj.code;
     if (typeof obj.reason === "string") details.reason = obj.reason;
     if (typeof obj.requestId === "string") details.request_id = obj.requestId;
+    if (Array.isArray(obj.details) && obj.details.length) details.details = obj.details;
+    if (typeof obj.retryAfterSeconds === "number") details.retry_after_seconds = obj.retryAfterSeconds;
   }
+  Object.assign(details, extra);
 
   return {
     isError: true,
@@ -102,7 +108,7 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
     });
 
-  const server = new McpServer({ name: "transppob", version: "0.5.1" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "transppob", version: "0.6.0" }, { instructions: INSTRUCTIONS });
 
   const run = async (call: () => Promise<unknown>): Promise<ToolTextResult> => {
     try {
@@ -110,6 +116,19 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
     } catch (err) {
       return formatError(err, config.apiKey);
     }
+  };
+  const formatOrderError = async (err: unknown, reference: string): Promise<ToolTextResult> => {
+    if (err instanceof ApiError && err.status < 500) {
+      if (err.code !== "reference_reuse") return formatError(err, config.apiKey);
+      const existing = await client.orders.findByReference(reference).catch(() => undefined);
+      return formatError(err, config.apiKey, {
+        hint: "Reference ini sudah punya pesanan. Periksa pesanan itu dulu; jangan membeli dengan reference baru kecuali pengguna memang meminta pembelian lain.",
+        ...(existing?.data[0] ? { existing_order: existing.data[0] } : {}),
+      });
+    }
+    return formatError(err, config.apiKey, {
+      hint: "Hasil belum diketahui, pesanan bisa saja sudah masuk. Ulangi create_order dengan isian dan reference yang sama persis, atau periksa dengan get_order_status(reference). Jangan memakai reference baru.",
+    });
   };
   const complaintGate = (): ToolTextResult | null =>
     config.allowComplaint
@@ -273,7 +292,7 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
     {
       title: "Buat Pesanan Produk Digital",
       description:
-        "Membuat pesanan prabayar atau memulai inquiry pascabayar. Memerlukan TRANSPPOB_MCP_ALLOW_PURCHASE=true dan menghormati batas anggaran TRANSPPOB_MCP_MAX_ORDER_IDR.",
+        "Membuat pesanan prabayar atau memulai inquiry pascabayar. Memerlukan TRANSPPOB_MCP_ALLOW_PURCHASE=true dan menghormati batas anggaran TRANSPPOB_MCP_MAX_ORDER_IDR. Sebelum membeli, sebutkan produk, nomor tujuan, dan harganya kepada pengguna.",
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -281,14 +300,14 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
         openWorldHint: false,
       },
       inputSchema: {
-        reference: z.string().min(1).max(128).describe("Referensi unik idempoten dari sistem pemanggil."),
+        reference: z.string().min(1).max(64).regex(/^[A-Za-z0-9._-]+$/).describe("Referensi unik untuk SATU pembelian (huruf, angka, titik, garis bawah, strip), misalnya nomor pesanan. Mengulang karena jawaban putus: kirim semua isian sama persis, termasuk max_price."),
         product_code: z.string().min(1).max(200).describe("Kode produk yang akan dibeli."),
         customer_no: z.string().min(1).max(120).describe("Nomor tujuan atau ID akun pelanggan. Petunjuk dan contohnya ada di input_schema produk (get_offer)."),
         extra_inputs: z
           .record(z.string(), z.unknown())
           .optional()
           .describe("Isian tambahan dari input_schema produk (get_offer), misalnya zone_id atau server untuk game tertentu. Isian lain ditolak."),
-        max_price: z.number().int().positive().optional().describe("Batas harga maksimum per transaksi (IDR)."),
+        max_price: z.number().int().positive().optional().describe("Harga tertinggi yang diterima, dalam rupiah. Untuk prabayar isi dengan harga dari get_offer yang sudah dilihat pengguna."),
       },
     },
     async (args) => {
@@ -312,20 +331,8 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
       }
 
       try {
-        const { data: product } = await client.catalog.getProduct(args.product_code);
-        if (!product.available) {
-          return rejectGuard(
-            "offer_unavailable",
-            `Produk ${args.product_code} sedang tidak tersedia${product.unavailable_reason ? `: ${product.unavailable_reason}` : ""}.`,
-          );
-        }
-        if (product.payment_type === "prepaid" && product.price.amount > config.maxOrderIdr) {
-          return rejectGuard(
-            "budget_exceeded",
-            `Harga produk ${args.product_code} (${product.price.amount} IDR) melebihi batas anggaran (${config.maxOrderIdr} IDR).`,
-          );
-        }
-
+        // Langsung ke API tanpa memeriksa produk lebih dulu: max_price sudah menjaga harga, dan bila reference ini pernah
+        // dipakai, jawabannya harus pesanan yang sudah ada, bukan "produk habis" atau "harga naik".
         const effectiveMaxPrice =
           args.max_price !== undefined ? Math.min(args.max_price, config.maxOrderIdr) : config.maxOrderIdr;
 
@@ -338,9 +345,9 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
           },
           max_price: effectiveMaxPrice,
         });
-        return formatSuccess(order);
+        return formatSuccess(order.replayed ? { ...order, note: REPLAYED_NOTE } : order);
       } catch (err) {
-        return formatError(err, config.apiKey);
+        return formatOrderError(err, args.reference);
       }
     },
   );
@@ -417,13 +424,19 @@ export function createTransPPOBMcpServer(options: TransPPOBMcpOptions): McpServe
         openWorldHint: false,
       },
       inputSchema: {
-        order_id: z.string().min(1).max(128).describe("ID order TransPPOB."),
+        order_id: z.string().min(1).max(128).optional().describe("ID order TransPPOB. Isi ini atau reference."),
+        reference: z
+          .string()
+          .min(1)
+          .max(64)
+          .optional()
+          .describe("Reference yang dipakai saat create_order, untuk memeriksa apakah pesanannya sudah ada. Daftar kosong berarti belum ada pesanan."),
       },
     },
-    async ({ order_id }) => {
+    async ({ order_id, reference }) => {
+      if (!order_id && !reference) return rejectGuard("invalid_request", "Isi order_id atau reference.");
       try {
-        const order = await client.orders.get(order_id);
-        return formatSuccess(order);
+        return formatSuccess(order_id ? await client.orders.get(order_id) : await client.orders.findByReference(reference as string));
       } catch (err) {
         return formatError(err, config.apiKey);
       }

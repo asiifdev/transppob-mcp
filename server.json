@@ -7,12 +7,12 @@
     "source": "github"
   },
   "websiteUrl": "https://transppob.asia/ai-agent/",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@transppob/mcp",
-      "version": "0.5.1",
+      "version": "0.6.0",
       "transport": {
         "type": "stdio"
       },

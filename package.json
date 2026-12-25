@@ -1,6 +1,6 @@
 {
   "name": "@transppob/mcp",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "mcpName": "io.github.asiifdev/transppob-mcp",
   "keywords": [
     "mcp",
@@ -29,7 +29,7 @@
   "author": "PT Asiifdev Digital Agency",
   "type": "module",
   "bin": {
-    "transppob-mcp": "./dist/cli.js"
+    "transppob-mcp": "dist/cli.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -51,7 +51,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
-    "@transppob/sdk": "^0.1.8",
+    "@transppob/sdk": "^0.2.0",
     "qrcode": "1.5.4",
     "zod": "4.6.7"
   },

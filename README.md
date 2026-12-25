@@ -116,7 +116,7 @@ Tidak ada saringan lain di luar yang tercantum. Status "masih tertunda" di riway
 | `check_identity` | `product_code`, `customer_no`, `extra_inputs`, `reference`, `idempotency_key` |
 | `create_order` | `reference`, `product_code`, `customer_no`, `extra_inputs`, `max_price` |
 | `confirm_postpaid_order` | `order_id` |
-| `get_order_status` | `order_id` (bukan `reference`) |
+| `get_order_status` | `order_id` atau `reference` |
 | `list_categories` | tanpa parameter |
 | `list_transactions` | `status` (`created`, `processing`, `success`, `failed`, `rejected`, `pending_verification`, `reversed`), `reference`, `from` dan `to` (YYYY-MM-DD, WIB; `to` termasuk seharian), `cursor`, `limit` |
 | `get_transaction` | `transaction_id` |
