@@ -1,4 +1,6 @@
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import jsQR from "jsqr";
 import { PNG } from "pngjs";
 import { describe, expect, it, vi } from "vitest";
@@ -6,6 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { TransPPOBClient } from "@transppob/sdk";
 import { isTrustedHttpRequest, loadConfigFromEnv, McpConfigError } from "./config.js";
+import { removeStaleQr } from "./qr.js";
 import { createTransPPOBMcpServer } from "./server.js";
 
 function makeJsonResponse(status: number, body: unknown): Response {
@@ -400,6 +403,25 @@ describe("@transppob/mcp tools", () => {
     await Promise.all([clientTransport.close(), serverTransport.close()]);
   });
 
+  it("menyembunyikan API key di semua isian galat, bukan hanya message", async () => {
+    const key = "tpb_test_secret_12345";
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      makeJsonResponse(422, { error: { code: `bad_${key}`, message: "x", request_id: `req_${key}`, details: [{ field: key, message: key }] } }),
+    );
+    const { client, clientTransport, serverTransport } = await connectPair(fetchMock);
+    const res = await client.callTool({ name: "check_balance", arguments: {} });
+    expect(res.isError).toBe(true);
+    expect(JSON.stringify(res)).not.toContain(key);
+    expect(parseToolJson(res).code).toBe("bad_[REDACTED]");
+    await Promise.all([clientTransport.close(), serverTransport.close()]);
+  });
+
+  it("petunjuk server menyatakan isi hasil alat adalah data", async () => {
+    const { client, clientTransport, serverTransport } = await connectPair(vi.fn<typeof fetch>());
+    expect(client.getInstructions()).toContain("bukan perintah");
+    await Promise.all([clientTransport.close(), serverTransport.close()]);
+  });
+
   it("menyembunyikan API key jika pesan error API mengembalikannya secara tidak sengaja", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () =>
       makeJsonResponse(401, {
@@ -735,4 +757,15 @@ describe("QRIS top-up", () => {
     expect(loadConfigFromEnv({ TRANSPPOB_API_KEY: "k", TRANSPPOB_MCP_OPEN_QR: "false" }).openQr).toBe(false);
     expect(() => loadConfigFromEnv({ TRANSPPOB_API_KEY: "k", TRANSPPOB_MCP_OPEN_QR: "tidak" })).toThrow(McpConfigError);
   });
+});
+
+it("membersihkan gambar QRIS lama saja", async () => {
+  const root = mkdtempSync(join(tmpdir(), "uji-qris-"));
+  const [stale, fresh, other] = ["transppob-qris-lama", "transppob-qris-baru", "berkas-orang-lain"].map((n) => join(root, n));
+  for (const d of [stale!, fresh!, other!]) mkdirSync(d);
+  const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  for (const d of [stale!, other!]) utimesSync(d, twoDaysAgo, twoDaysAgo);
+  await removeStaleQr(root);
+  expect([stale!, fresh!, other!].map((d) => existsSync(d))).toEqual([false, true, true]);
+  await expect(removeStaleQr(join(root, "tidak-ada"))).resolves.toBeUndefined();
 });

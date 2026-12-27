@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { rmSync } from "node:fs";
+import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import QRCode from "qrcode";
@@ -49,11 +50,41 @@ export function qrPng(payload: string): Promise<Buffer> {
   return QRCode.toBuffer(payload, { errorCorrectionLevel: "M", margin: 4, scale: 8 });
 }
 
+const PREFIX = "transppob-qris-";
+const STALE_MS = 24 * 60 * 60 * 1000;
+
 let dir: Promise<string> | undefined;
+
+/** Menghapus gambar QRIS lama dari proses yang tidak sempat bersih-bersih (mis. dimatikan paksa). */
+export async function removeStaleQr(root = tmpdir(), now = Date.now()): Promise<void> {
+  const names = await readdir(root).catch(() => [] as string[]);
+  await Promise.all(
+    names
+      .filter((n) => n.startsWith(PREFIX))
+      .map(async (n) => {
+        const path = join(root, n);
+        const info = await stat(path).catch(() => undefined);
+        if (info?.isDirectory() && now - info.mtimeMs > STALE_MS) await rm(path, { recursive: true, force: true }).catch(() => undefined);
+      }),
+  );
+}
+
+async function privateDir(): Promise<string> {
+  await removeStaleQr();
+  const path = await mkdtemp(join(tmpdir(), PREFIX));
+  process.once("exit", () => {
+    try {
+      rmSync(path, { recursive: true, force: true });
+    } catch {
+      // Sisa folder dibersihkan saat QRIS berikutnya dibuat.
+    }
+  });
+  return path;
+}
 
 export async function saveQr(topupId: string, png: Buffer): Promise<string> {
   // Folder pribadi (0700) sekali per proses, supaya tidak ada yang menyelipkan berkas atau tautan di jalurnya.
-  dir ??= mkdtemp(join(tmpdir(), "transppob-qris-"));
+  dir ??= privateDir();
   const name = topupId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "topup";
   const file = join(await dir, `${name}.png`);
   await writeFile(file, png, { mode: 0o600 });
