@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { rmSync } from "node:fs";
-import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import QRCode from "qrcode";
@@ -53,7 +53,27 @@ export function qrPng(payload: string): Promise<Buffer> {
 const PREFIX = "transppob-qris-";
 const STALE_MS = 24 * 60 * 60 * 1000;
 
-let dir: Promise<string> | undefined;
+/** Folder yang dibuat proses ini; dihapus saat proses selesai. */
+const created = new Set<string>();
+
+function removeCreated(): void {
+  for (const path of created) {
+    try {
+      rmSync(path, { recursive: true, force: true });
+    } catch {
+      // Sisa folder dibersihkan saat QRIS berikutnya dibuat.
+    }
+  }
+}
+
+/** Hanya folder asli milik pengguna ini yang tidak bisa ditulis orang lain: bukan tautan, bukan milik akun lain. */
+async function isStaleOwnDir(path: string, now: number): Promise<boolean> {
+  const info = await lstat(path).catch(() => undefined);
+  if (!info?.isDirectory() || now - info.mtimeMs <= STALE_MS) return false;
+  const uid = process.getuid?.();
+  // Windows tidak punya uid; folder sementaranya sudah per pengguna.
+  return uid === undefined || (info.uid === uid && (info.mode & 0o022) === 0);
+}
 
 /** Menghapus gambar QRIS lama dari proses yang tidak sempat bersih-bersih (mis. dimatikan paksa). */
 export async function removeStaleQr(root = tmpdir(), now = Date.now()): Promise<void> {
@@ -63,30 +83,20 @@ export async function removeStaleQr(root = tmpdir(), now = Date.now()): Promise<
       .filter((n) => n.startsWith(PREFIX))
       .map(async (n) => {
         const path = join(root, n);
-        const info = await stat(path).catch(() => undefined);
-        if (info?.isDirectory() && now - info.mtimeMs > STALE_MS) await rm(path, { recursive: true, force: true }).catch(() => undefined);
+        if (await isStaleOwnDir(path, now)) await rm(path, { recursive: true, force: true }).catch(() => undefined);
       }),
   );
 }
 
-async function privateDir(): Promise<string> {
-  await removeStaleQr();
-  const path = await mkdtemp(join(tmpdir(), PREFIX));
-  process.once("exit", () => {
-    try {
-      rmSync(path, { recursive: true, force: true });
-    } catch {
-      // Sisa folder dibersihkan saat QRIS berikutnya dibuat.
-    }
-  });
-  return path;
-}
-
 export async function saveQr(topupId: string, png: Buffer): Promise<string> {
-  // Folder pribadi (0700) sekali per proses, supaya tidak ada yang menyelipkan berkas atau tautan di jalurnya.
-  dir ??= privateDir();
+  await removeStaleQr();
+  // Folder pribadi (0700) baru untuk setiap gambar. Folder tidak disimpan untuk dipakai lagi, karena proses lain boleh
+  // membersihkannya sesudah sehari dan jalurnya lalu bisa dibuat ulang oleh orang lain.
+  const dir = await mkdtemp(join(tmpdir(), PREFIX));
+  if (created.size === 0) process.once("exit", removeCreated);
+  created.add(dir);
   const name = topupId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "topup";
-  const file = join(await dir, `${name}.png`);
-  await writeFile(file, png, { mode: 0o600 });
+  const file = join(dir, `${name}.png`);
+  await writeFile(file, png, { mode: 0o600, flag: "wx" });
   return file;
 }

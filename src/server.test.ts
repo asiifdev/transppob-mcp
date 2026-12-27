@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync } from "node:fs";
+import { chmodSync, existsSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import jsQR from "jsqr";
@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { TransPPOBClient } from "@transppob/sdk";
 import { isTrustedHttpRequest, loadConfigFromEnv, McpConfigError } from "./config.js";
-import { removeStaleQr } from "./qr.js";
+import { removeStaleQr, saveQr } from "./qr.js";
 import { createTransPPOBMcpServer } from "./server.js";
 
 function makeJsonResponse(status: number, body: unknown): Response {
@@ -768,4 +768,34 @@ it("membersihkan gambar QRIS lama saja", async () => {
   await removeStaleQr(root);
   expect([stale!, fresh!, other!].map((d) => existsSync(d))).toEqual([false, true, true]);
   await expect(removeStaleQr(join(root, "tidak-ada"))).resolves.toBeUndefined();
+});
+
+it.skipIf(process.platform === "win32")("pembersih QRIS tidak menyentuh tautan atau folder yang bisa ditulis orang lain", async () => {
+  const root = mkdtempSync(join(tmpdir(), "uji-qris-"));
+  const target = join(root, "dokumen-pengguna");
+  const link = join(root, "transppob-qris-tautan");
+  const open = join(root, "transppob-qris-terbuka");
+  const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  mkdirSync(target);
+  writeFileSync(join(target, "penting.txt"), "x");
+  utimesSync(target, twoDaysAgo, twoDaysAgo);
+  symlinkSync(target, link);
+  lutimesSync(link, twoDaysAgo, twoDaysAgo);
+  mkdirSync(open);
+  chmodSync(open, 0o777);
+  utimesSync(open, twoDaysAgo, twoDaysAgo);
+  await removeStaleQr(root);
+  expect([link, join(target, "penting.txt"), open].map((p) => existsSync(p))).toEqual([true, true, true]);
+});
+
+it("QRIS tetap tersimpan walau folder sebelumnya sudah dibersihkan proses lain", async () => {
+  const first = await saveQr("top_1", Buffer.from("a"));
+  rmSync(join(first, ".."), { recursive: true });
+  const second = await saveQr("top_1", Buffer.from("b"));
+  expect(second).not.toBe(first);
+  expect(readFileSync(second, "utf8")).toBe("b");
+  if (process.platform !== "win32") {
+    expect(statSync(join(second, "..")).mode & 0o777).toBe(0o700);
+    expect(statSync(second).mode & 0o777).toBe(0o600);
+  }
 });
