@@ -21,6 +21,12 @@
 
 Panduan lengkap: https://transppob.asia/ai-agent/ · Akun sandbox gratis: https://transppob.asia/daftar/
 
+## Lihat dan coba di Glama
+
+<a href="https://glama.ai/mcp/servers/asiifdev/transppob-mcp"><img src="https://glama.ai/mcp/servers/asiifdev/transppob-mcp/badges/score.svg" alt="Skor @transppob/mcp di Glama" /></a>
+
+Di [halaman Glama](https://glama.ai/mcp/servers/asiifdev/transppob-mcp) Anda bisa melihat daftar tool beserta skor kualitasnya, dan mencoba server ini lewat MCP Inspector sebelum memasangnya.
+
 ## Instalasi & Menjalankan (stdio)
 
 Cara tercepat via `npx` (butuh Node.js >= 20):
